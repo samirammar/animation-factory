@@ -7,10 +7,12 @@ import pytest
 
 from animation_factory.utils import files
 from animation_factory.utils.files import (
+    atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
     read_json,
     slugify,
+    unique_path,
 )
 
 
@@ -67,3 +69,17 @@ def test_read_json_propagates_decode_errors(tmp_path: Path) -> None:
 )
 def test_slugify(raw: str, expected: str) -> None:
     assert slugify(raw) == expected
+
+
+def test_atomic_write_bytes_and_unique_path(tmp_path: Path) -> None:
+    target = tmp_path / "blob.bin"
+    atomic_write_bytes(target, b"\x00\x01\x02")
+    assert target.read_bytes() == b"\x00\x01\x02"
+
+    (tmp_path / "hero.png").write_bytes(b"a")
+    assert unique_path(tmp_path, "hero.png").name == "hero-2.png"
+    (tmp_path / "hero-2.png").write_bytes(b"b")
+    assert unique_path(tmp_path, "hero.png").name == "hero-3.png"
+    assert unique_path(tmp_path, "new.png").name == "new.png"
+    escaped = unique_path(tmp_path, "../escape.png")
+    assert escaped.parent == tmp_path and escaped.name == "escape.png"

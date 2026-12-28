@@ -19,8 +19,11 @@ from .constants import (
 )
 from .events import AppEvent, EventBus
 from .models import (
+    Character,
     ExportFormat,
+    ExportRecord,
     JobStatus,
+    ProcessingJob,
     Project,
     TargetEngine,
     new_id,
@@ -44,7 +47,7 @@ class ProjectStorageError(ProjectError):
     """Reading or writing project files failed."""
 
 
-def _format_validation_error(exc: ValidationError) -> str:
+def format_validation_error(exc: ValidationError) -> str:
     messages: list[str] = []
     for error in exc.errors():
         location = ".".join(str(part) for part in error["loc"])
@@ -90,7 +93,7 @@ class ProjectManager:
                 default_export_format=default_export_format,
             )
         except ValidationError as exc:
-            raise ProjectValidationError(_format_validation_error(exc)) from exc
+            raise ProjectValidationError(format_validation_error(exc)) from exc
 
         if parent_dir is None:
             root = Path(self._settings_store.settings.default_projects_root).expanduser()
@@ -138,7 +141,7 @@ class ProjectManager:
         try:
             project = Project.model_validate(data)
         except ValidationError as exc:
-            raise ProjectValidationError(_format_validation_error(exc)) from exc
+            raise ProjectValidationError(format_validation_error(exc)) from exc
 
         directory = project_file.parent.resolve()
         project.directory = directory
@@ -207,7 +210,7 @@ class ProjectManager:
         try:
             name = Project(name=proposed_name).name
         except ValidationError as exc:
-            raise ProjectValidationError(_format_validation_error(exc)) from exc
+            raise ProjectValidationError(format_validation_error(exc)) from exc
 
         parent = Path(parent_dir).expanduser() if parent_dir is not None else source.parent
         resolved_parent = parent.resolve()
@@ -318,7 +321,7 @@ class ProjectManager:
         try:
             normalized = Project.model_validate(payload)
         except ValidationError as exc:
-            raise ProjectValidationError(_format_validation_error(exc)) from exc
+            raise ProjectValidationError(format_validation_error(exc)) from exc
         try:
             atomic_write_json(
                 project.directory / PROJECT_FILE_NAME,
@@ -329,8 +332,13 @@ class ProjectManager:
                 f"Could not write project file for '{project.name}': {exc}"
             ) from exc
         if touch:
-            # Keep the in-memory project normalized and in sync with what was written.
-            project.characters = normalized.characters
-            project.export_history = normalized.export_history
-            project.processing_jobs = normalized.processing_jobs
+            # Keep in-memory objects in sync with what was written. Only replace a
+            # list when it contained raw values; valid model objects keep identity so
+            # callers holding a Character/Animation reference stay current.
+            if any(not isinstance(item, Character) for item in project.characters):
+                project.characters = normalized.characters
+            if any(not isinstance(item, ExportRecord) for item in project.export_history):
+                project.export_history = normalized.export_history
+            if any(not isinstance(item, ProcessingJob) for item in project.processing_jobs):
+                project.processing_jobs = normalized.processing_jobs
             project.updated_at = normalized.updated_at

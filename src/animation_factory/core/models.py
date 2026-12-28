@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -42,10 +43,13 @@ def _clean_name(value: str, *, label: str, max_length: int) -> str:
     return cleaned
 
 
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
 def _clean_id(value: str) -> str:
     cleaned = value.strip()
-    if not cleaned:
-        raise ValueError("ID cannot be blank.")
+    if not _ID_PATTERN.fullmatch(cleaned):
+        raise ValueError("ID must be 1-64 characters using only letters, digits, '-' and '_'.")
     return cleaned
 
 

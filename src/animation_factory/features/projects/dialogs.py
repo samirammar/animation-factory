@@ -19,11 +19,11 @@ from ...core.constants import (
 )
 from ...core.models import ExportFormat, TargetEngine
 from ...core.project_manager import ProjectError
+from ...ui.components.dialog import dialog_shell as _dialog_shell
 from ...ui.components.primitives import (
     danger_button,
     form_error_text,
     ghost_button,
-    icon_chip,
     primary_button,
     secondary_button,
     set_form_error,
@@ -34,47 +34,6 @@ from ...ui.theme import COLORS
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
-
-DIALOG_WIDTH = 600
-
-
-def _dialog_shell(
-    *,
-    icon: ft.IconData,
-    title: str,
-    subtitle: str,
-    content: ft.Control,
-    actions: list[ft.Control],
-) -> ft.AlertDialog:
-    return ft.AlertDialog(
-        modal=True,
-        scrollable=True,
-        bgcolor=COLORS.surface,
-        shape=ft.RoundedRectangleBorder(radius=14),
-        title_padding=ft.Padding.only(left=24, right=24, top=22, bottom=6),
-        content_padding=ft.Padding.only(left=24, right=24, top=8, bottom=8),
-        actions_padding=ft.Padding.only(left=24, right=24, top=8, bottom=20),
-        title=ft.Row(
-            controls=[
-                icon_chip(icon, size=36),
-                ft.Column(
-                    controls=[
-                        ft.Text(title, size=17, weight=ft.FontWeight.W_600, color=COLORS.text),
-                        ft.Text(subtitle, size=12, color=COLORS.text_muted),
-                    ],
-                    spacing=2,
-                    tight=True,
-                    expand=True,
-                ),
-            ],
-            spacing=12,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        content=ft.Container(width=DIALOG_WIDTH, content=content),
-        actions=actions,
-        actions_alignment=ft.MainAxisAlignment.END,
-    )
-
 
 def _engine_options() -> list[ft.DropdownOption]:
     return [ft.DropdownOption(key=engine.value, text=engine.label) for engine in TargetEngine]

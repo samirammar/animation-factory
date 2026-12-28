@@ -1,9 +1,10 @@
 # Animation Factory — Milestone 2–7 Task Breakdown
 
-Milestone 1 (Foundation) is complete: uv project, Flet shell with all seven
-navigation sections, project create/open/save/duplicate/import, atomic JSON
-persistence, recovery of interrupted jobs, recent projects, settings, event bus,
-and unit tests.
+Milestones 1 and 2 are complete: foundation (uv project, Flet shell with all
+seven navigation sections, project persistence, recovery, settings, event bus),
+character/animation workspaces with reference images, sprite-sheet and
+individual-image import, grid/component/manual frame detection, lossless frame
+extraction with preview, progress/cancellation, and unit tests.
 
 This document breaks the remaining work in `docs/plan.md` into independently
 testable milestones with explicit dependencies and acceptance criteria. No
@@ -36,6 +37,8 @@ and tests pass.
 ---
 
 ## Milestone 2 — Characters, Animations, Image Import & Frame Extraction
+
+**Status: Implemented.** Verified by unit tests and real desktop UI probes.
 
 **Goal**: A user can manage characters and animations, import sprite sheets or
 individual images through either import mode, auto- or manually detect frames,

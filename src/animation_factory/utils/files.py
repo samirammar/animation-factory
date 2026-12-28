@@ -27,8 +27,8 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -> None:
-    """Write ``text`` to ``path`` so readers only ever see old or new content.
+def atomic_write_bytes(path: str | Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` so readers only ever see old or new content.
 
     The payload is written to a temporary file in the destination directory,
     flushed and fsynced, then swapped in with :func:`os.replace`. A failure
@@ -41,8 +41,8 @@ def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -
     )
     temp_path = Path(temp_name)
     try:
-        with os.fdopen(descriptor, "w", encoding=encoding, newline="\n") as handle:
-            handle.write(text)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, target)
@@ -51,6 +51,11 @@ def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -
             temp_path.unlink()
         raise
     _fsync_directory(target.parent)
+
+
+def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -> None:
+    """Write UTF-8 (or ``encoding``) text atomically."""
+    atomic_write_bytes(path, text.encode(encoding))
 
 
 def atomic_write_json(path: str | Path, data: Any, *, indent: int = 2) -> None:
@@ -63,6 +68,24 @@ def read_json(path: str | Path) -> Any:
     """Read and decode a UTF-8 JSON file."""
     with open(Path(path), "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def unique_path(directory: str | Path, filename: str) -> Path:
+    """Return a non-existing path inside ``directory`` for ``filename``.
+
+    The original name is kept when free; otherwise ``-2``, ``-3``, ... is
+    appended before the extension.
+    """
+    base_dir = Path(directory)
+    safe_name = Path(filename).name.strip() or "file"
+    stem = Path(safe_name).stem or "file"
+    suffix = Path(safe_name).suffix
+    candidate = base_dir / safe_name
+    index = 2
+    while candidate.exists():
+        candidate = base_dir / f"{stem}-{index}{suffix}"
+        index += 1
+    return candidate
 
 
 def slugify(value: str, *, fallback: str = "project", max_length: int = 60) -> str:

@@ -36,14 +36,7 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         selected_icon=ft.Icons.GROUPS,
         description="Character workspaces, reference art, and animation lists.",
         milestone="Milestone 2",
-        available=False,
-        capabilities=(
-            "Create characters with names, descriptions, and art style notes",
-            "Import multiple reference images that stay available for every animation",
-            "Keep original reference images untouched on disk",
-            "Configure per-character frame dimensions and pivot defaults",
-            "Create, rename, duplicate, and delete animations from presets or scratch",
-        ),
+        available=True,
     ),
     NavSection(
         id="animation_studio",

@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
 import flet as ft
 
+from ..core import character_service
 from ..core.config import SettingsStore
 from ..core.events import AppEvent, EventBus
 from ..core.models import Project
 from ..core.project_manager import ProjectError, ProjectManager
+from ..features.characters.dialogs import AnimationDialog, CharacterDialog
+from ..features.characters.view import build_characters_view
 from ..features.dashboard.view import build_dashboard
+from ..features.frame_import.dialog import FrameImportDialog
 from ..features.projects.dialogs import ConfirmDialog, DuplicateProjectDialog, NewProjectDialog
 from ..features.settings.view import build_settings_view
+from ..processing.image_loader import FILE_PICKER_IMAGE_EXTENSIONS
 from .components.planned import build_planned_section
 from .components.primitives import badge, secondary_button
 from .navigation import NAV_SECTIONS, NavSection, get_section
@@ -47,6 +53,7 @@ class FactoryApp:
         self.file_picker = ft.FilePicker()
         self.current_project: Project | None = None
         self.selected_section_id = "dashboard"
+        self.selected_character_id: str | None = None
         self.startup_error: str | None = None
         self._mounted = False
 
@@ -101,6 +108,7 @@ class FactoryApp:
             return
         try:
             self.current_project = self.manager.open_project(settings.last_project_path)
+            self.selected_character_id = None
         except ProjectError as exc:
             logger.info("Could not reopen last project: %s", exc)
             self.startup_error = f"Could not reopen the last project: {exc}"
@@ -130,6 +138,8 @@ class FactoryApp:
     def _build_current_view(self) -> ft.Control:
         if self.selected_section_id == "dashboard":
             return build_dashboard(self)
+        if self.selected_section_id == "characters":
+            return build_characters_view(self)
         if self.selected_section_id == "settings":
             return build_settings_view(self)
         return build_planned_section(self._current_section())
@@ -438,18 +448,35 @@ class FactoryApp:
             self.show_snack(f"Could not open the folder dialog: {exc}", kind="error")
             return None
 
-    async def pick_project_file(self) -> str | None:
+    async def pick_files(
+        self,
+        *,
+        dialog_title: str,
+        allowed_extensions: Sequence[str] | None = None,
+        allow_multiple: bool = False,
+    ) -> list[ft.FilePickerFile]:
+        extensions = list(allowed_extensions) if allowed_extensions else None
         try:
             files = await self.file_picker.pick_files(
-                dialog_title="Import project.json",
-                file_type=ft.FilePickerFileType.CUSTOM,
-                allowed_extensions=["json"],
-                allow_multiple=False,
+                dialog_title=dialog_title,
+                file_type=(
+                    ft.FilePickerFileType.CUSTOM if extensions else ft.FilePickerFileType.ANY
+                ),
+                allowed_extensions=extensions,
+                allow_multiple=allow_multiple,
             )
         except Exception as exc:  # native dialog boundary
             logger.exception("File picker failed")
             self.show_snack(f"Could not open the file dialog: {exc}", kind="error")
-            return None
+            return []
+        return list(files or [])
+
+    async def pick_project_file(self) -> str | None:
+        files = await self.pick_files(
+            dialog_title="Import project.json",
+            allowed_extensions=["json"],
+            allow_multiple=False,
+        )
         if not files:
             return None
         path = files[0].path
@@ -460,9 +487,35 @@ class FactoryApp:
 
     # ----------------------------------------------------------- project actions
 
+    def commit_project_change(
+        self, *, message: str | None = None, close_dialog: bool = False
+    ) -> bool:
+        """Save ``project.json`` atomically, refresh the UI, and report the outcome."""
+        project = self.current_project
+        if project is None:
+            return False
+        try:
+            self.manager.save_project(project)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return False
+        if close_dialog:
+            self.page.pop_dialog()
+        self.refresh()
+        if message:
+            self.show_snack(message, kind="success")
+        return True
+
+    def select_character(self, character_id: str | None) -> None:
+        if self.selected_character_id == character_id:
+            return
+        self.selected_character_id = character_id
+        self.refresh()
+
     def activate_project(self, project: Project, *, message: str | None = None) -> None:
         self.current_project = project
         self.selected_section_id = "dashboard"
+        self.selected_character_id = None
         self.refresh()
         if message:
             self.show_snack(message, kind="success")
@@ -513,23 +566,197 @@ class FactoryApp:
         project = self.current_project
         if project is None:
             return
-        try:
-            self.manager.save_project(project)
-        except ProjectError as exc:
-            self.show_snack(str(exc), kind="error")
-            return
-        self.refresh()
-        self.show_snack(f"Saved '{project.name}'", kind="success")
+        self.commit_project_change(message=f"Saved '{project.name}'")
 
     def request_close_project(self) -> None:
         project = self.current_project
         if project is None:
             return
         self.current_project = None
+        self.selected_character_id = None
         self.settings_store.set_last_project(None)
         self.event_bus.emit(AppEvent.PROJECT_CLOSED, project)
         self.refresh()
         self.show_snack(f"Closed '{project.name}'")
+
+    # ---------------------------------------------------- character workspace
+
+    def request_new_character(self) -> None:
+        if self.current_project is None:
+            return
+        CharacterDialog(self).open()
+
+    def request_edit_character(self, character_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        CharacterDialog(self, character=character).open()
+
+    def request_delete_character(self, character_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+
+        def delete() -> None:
+            try:
+                character_service.remove_character(project, character_id)
+            except ProjectError as exc:
+                self.show_snack(str(exc), kind="error")
+                return
+            if self.selected_character_id == character_id:
+                self.selected_character_id = None
+            self.commit_project_change(
+                message=f"Deleted character '{character.name}' (source files kept)"
+            )
+
+        ConfirmDialog(
+            self,
+            title=f"Delete character '{character.name}'?",
+            message=(
+                "The character and its animation definitions are removed from the project. "
+                "Reference images and working files stay on disk; files are never deleted."
+            ),
+            confirm_label="Delete Character",
+            on_confirm=delete,
+            danger=True,
+        ).open()
+
+    async def request_add_reference_images(self, character_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        files = await self.pick_files(
+            dialog_title="Add reference images",
+            allowed_extensions=list(FILE_PICKER_IMAGE_EXTENSIONS),
+            allow_multiple=True,
+        )
+        if not files:
+            return
+        paths = [Path(item.path) for item in files if item.path]
+        if len(paths) != len(files):
+            self.show_snack(
+                "Some selected files had no accessible path and were skipped.",
+                kind="warning",
+            )
+        if not paths:
+            return
+        try:
+            added = character_service.import_reference_images(project, character_id, paths)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        if added:
+            self.commit_project_change(
+                message=f"Added {len(added)} reference image{'s' if len(added) != 1 else ''}"
+            )
+        else:
+            self.refresh()
+
+    def request_remove_reference_image(self, character_id: str, relative_path: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character_service.remove_reference_image(project, character_id, relative_path)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        self.commit_project_change(
+            message="Reference image removed from character (source file kept)"
+        )
+
+    # ---------------------------------------------------- animation workspace
+
+    def request_new_animation(self, character_id: str) -> None:
+        if self.current_project is None:
+            return
+        AnimationDialog(self, character_id).open()
+
+    def request_edit_animation(self, character_id: str, animation_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+            animation = character_service.get_animation(character, animation_id)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        AnimationDialog(self, character_id, animation=animation).open()
+
+    def request_duplicate_animation(self, character_id: str, animation_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+            source = character_service.get_animation(character, animation_id)
+            duplicate = character_service.duplicate_animation(
+                project, character_id, animation_id
+            )
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        self.commit_project_change(
+            message=f"Duplicated '{source.name}' as '{duplicate.name}'"
+        )
+
+    def request_delete_animation(self, character_id: str, animation_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+            animation = character_service.get_animation(character, animation_id)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+
+        def delete() -> None:
+            try:
+                character_service.remove_animation(project, character_id, animation_id)
+            except ProjectError as exc:
+                self.show_snack(str(exc), kind="error")
+                return
+            self.commit_project_change(
+                message=f"Deleted animation '{animation.name}' (working files kept)"
+            )
+
+        ConfirmDialog(
+            self,
+            title=f"Delete animation '{animation.name}'?",
+            message=(
+                f"The animation is removed from '{character.name}'. Generated working files "
+                "stay on disk; source images are never deleted."
+            ),
+            confirm_label="Delete Animation",
+            on_confirm=delete,
+            danger=True,
+        ).open()
+
+    def request_import_frames(
+        self, character_id: str | None = None, animation_id: str | None = None
+    ) -> None:
+        project = self.current_project
+        if project is None:
+            self.show_snack("Open or create a project first.", kind="warning")
+            return
+        if not project.characters:
+            self.show_snack("Create a character before importing frames.", kind="warning")
+            return
+        FrameImportDialog(
+            self, character_id=character_id, animation_id=animation_id
+        ).open()
 
     def request_clear_recents(self) -> None:
         def clear() -> None:

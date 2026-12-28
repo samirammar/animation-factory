@@ -25,9 +25,13 @@ uv run python -m animation_factory
 
 - `core/` — domain models, validation, project/settings persistence, events.
   Must not import `flet`, `ui`, or `features`.
-- `processing/` (created from Milestone 2 onward) — pure image/CPU work and
-  file staging. Must not import `flet` or `ui`; accepts callbacks/cancellation
-  tokens and reports progress. Must be usable from tests and scripts headlessly.
+- `processing/` — pure image/CPU work (image loading, frame detection,
+  extraction, and later background removal, normalization, alignment, sheet
+  building). Must not import `flet` or `ui`; accepts progress callbacks and
+  cancellation tokens. Must be usable from tests and scripts headlessly.
+- `core/character_service.py` and `core/import_service.py` — validated
+  in-memory mutations plus staged import/frame-manifest handling. Services do
+  not save `project.json`; the UI controller saves via `commit_project_change`.
 - `features/` — feature-specific UI and dialogs. Call `core`/`processing`
   services; do not reimplement persistence or image logic in views.
 - `ui/` — application shell, navigation, theme, shared components.
@@ -41,8 +45,11 @@ uv run python -m animation_factory
    imports into `sources/`; write derived files only to `working/`, `approved/`,
    `spritesheets/`, or `exports/`.
 2. Use atomic writes (`animation_factory.utils.files.atomic_write_json` /
-   `atomic_write_text`) for project metadata, settings, manifests, and any file
-   whose partial state would corrupt user work.
+   `atomic_write_text` / `atomic_write_bytes`) for project metadata, settings,
+   manifests, and any file whose partial state would corrupt user work.
+   Imported originals are copied into `sources/imports/<import_id>/` and staged
+   references into `sources/characters/<id>/references/`; only copies created
+   by an unaccepted import are removed on cancel.
 3. Never silently drop a frame. Report empty/duplicate/invalid frames and let
    the user decide.
 4. Background removal and destructive-looking edits must be undoable and must

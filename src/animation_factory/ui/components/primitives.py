@@ -47,6 +47,7 @@ def card(
     padding: int | ft.Padding = 20,
     expand: bool | int = False,
     bgcolor: str = COLORS.surface,
+    width: int | None = None,
 ) -> ft.Container:
     return ft.Container(
         content=content,
@@ -55,6 +56,7 @@ def card(
         border=ft.Border.all(1, COLORS.border),
         border_radius=12,
         expand=expand,
+        width=width,
     )
 
 
@@ -219,8 +221,18 @@ def primary_button(
         disabled=disabled,
         tooltip=tooltip,
         style=ft.ButtonStyle(
-            bgcolor=COLORS.accent,
-            color="#FFFFFF",
+            bgcolor={
+                ft.ControlState.DEFAULT: COLORS.accent,
+                ft.ControlState.DISABLED: COLORS.surface_alt,
+            },
+            color={
+                ft.ControlState.DEFAULT: "#FFFFFF",
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
+            icon_color={
+                ft.ControlState.DEFAULT: "#FFFFFF",
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
             elevation=0,
             shape=_button_shape(),
             padding=ft.Padding.symmetric(horizontal=16, vertical=12),
@@ -247,9 +259,18 @@ def secondary_button(
         tooltip=tooltip,
         height=height,
         style=ft.ButtonStyle(
-            color=COLORS.text,
-            bgcolor=COLORS.surface,
-            side=ft.BorderSide(1, COLORS.border_strong),
+            color={
+                ft.ControlState.DEFAULT: COLORS.text,
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
+            bgcolor={
+                ft.ControlState.DEFAULT: COLORS.surface,
+                ft.ControlState.DISABLED: COLORS.surface_alt,
+            },
+            side={
+                ft.ControlState.DEFAULT: ft.BorderSide(1, COLORS.border_strong),
+                ft.ControlState.DISABLED: ft.BorderSide(1, COLORS.border),
+            },
             shape=_button_shape(),
             padding=ft.Padding.symmetric(horizontal=14, vertical=12),
             text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_500),
@@ -269,8 +290,14 @@ def danger_button(
         icon=icon,
         on_click=on_click,
         style=ft.ButtonStyle(
-            bgcolor=COLORS.error,
-            color="#2A0C0C",
+            bgcolor={
+                ft.ControlState.DEFAULT: COLORS.error,
+                ft.ControlState.DISABLED: COLORS.surface_alt,
+            },
+            color={
+                ft.ControlState.DEFAULT: "#2A0C0C",
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
             elevation=0,
             shape=_button_shape(),
             padding=ft.Padding.symmetric(horizontal=16, vertical=12),
@@ -298,7 +325,10 @@ def ghost_button(
         tooltip=tooltip,
         height=height,
         style=ft.ButtonStyle(
-            color=color,
+            color={
+                ft.ControlState.DEFAULT: color,
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
             shape=_button_shape(),
             padding=ft.Padding.symmetric(horizontal=12, vertical=10),
             text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_500),
@@ -324,7 +354,10 @@ def compact_text_button(
         tooltip=tooltip,
         height=32,
         style=ft.ButtonStyle(
-            color=color,
+            color={
+                ft.ControlState.DEFAULT: color,
+                ft.ControlState.DISABLED: COLORS.text_dim,
+            },
             shape=_button_shape(),
             padding=ft.Padding.symmetric(horizontal=8, vertical=4),
             text_style=ft.TextStyle(size=12, weight=ft.FontWeight.W_600),
@@ -345,6 +378,7 @@ def icon_button(
         icon=icon,
         tooltip=tooltip,
         icon_color=color,
+        disabled_color=COLORS.text_dim,
         icon_size=18,
         width=32,
         height=32,

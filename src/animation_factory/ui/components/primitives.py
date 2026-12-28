@@ -1,0 +1,453 @@
+"""Reusable visual primitives shared across feature views."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import flet as ft
+
+from ..theme import COLORS
+
+
+def page_header(
+    title: str,
+    subtitle: str = "",
+    *,
+    actions: Sequence[ft.Control] | None = None,
+) -> ft.Row:
+    heading = ft.Column(
+        controls=[
+            ft.Text(title, size=26, weight=ft.FontWeight.BOLD, color=COLORS.text),
+            *(
+                [ft.Text(subtitle, size=13, color=COLORS.text_muted, max_lines=2)]
+                if subtitle
+                else []
+            ),
+        ],
+        spacing=4,
+        tight=True,
+        expand=True,
+    )
+    controls: list[ft.Control] = [heading]
+    if actions:
+        controls.append(
+            ft.Row(controls=list(actions), spacing=8, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+    return ft.Row(
+        controls=controls,
+        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        vertical_alignment=ft.CrossAxisAlignment.START,
+        spacing=16,
+    )
+
+
+def card(
+    content: ft.Control,
+    *,
+    padding: int | ft.Padding = 20,
+    expand: bool | int = False,
+    bgcolor: str = COLORS.surface,
+) -> ft.Container:
+    return ft.Container(
+        content=content,
+        padding=padding,
+        bgcolor=bgcolor,
+        border=ft.Border.all(1, COLORS.border),
+        border_radius=12,
+        expand=expand,
+    )
+
+
+def icon_chip(
+    icon: ft.IconData,
+    *,
+    color: str = COLORS.accent,
+    bgcolor: str = COLORS.accent_soft,
+    size: int = 38,
+    icon_size: int | None = None,
+) -> ft.Container:
+    return ft.Container(
+        content=ft.Icon(icon, color=color, size=icon_size or int(size * 0.52)),
+        width=size,
+        height=size,
+        bgcolor=bgcolor,
+        border_radius=10,
+        alignment=ft.Alignment.CENTER,
+    )
+
+
+def badge(label: str, *, color: str, bgcolor: str) -> ft.Container:
+    return ft.Container(
+        content=ft.Text(label, size=11, weight=ft.FontWeight.W_600, color=color),
+        bgcolor=bgcolor,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+        border_radius=99,
+    )
+
+
+def card_header(
+    title: str,
+    subtitle: str = "",
+    *,
+    trailing: ft.Control | None = None,
+) -> ft.Row:
+    controls: list[ft.Control] = [
+        ft.Column(
+            controls=[
+                ft.Text(title, size=15, weight=ft.FontWeight.W_600, color=COLORS.text),
+                *(
+                    [ft.Text(subtitle, size=12, color=COLORS.text_muted)]
+                    if subtitle
+                    else []
+                ),
+            ],
+            spacing=2,
+            tight=True,
+            expand=True,
+        )
+    ]
+    if trailing is not None:
+        controls.append(trailing)
+    return ft.Row(
+        controls=controls,
+        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        spacing=12,
+    )
+
+
+def stat_card(
+    *,
+    icon: ft.IconData,
+    label: str,
+    value: int | str,
+    accent: str,
+    soft: str,
+    hint: str = "",
+) -> ft.Container:
+    texts: list[ft.Control] = [
+        ft.Text(str(value), size=26, weight=ft.FontWeight.BOLD, color=COLORS.text),
+        ft.Text(label, size=12, color=COLORS.text_muted, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+    ]
+    if hint:
+        texts.append(
+            ft.Text(hint, size=11, color=COLORS.text_dim, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
+        )
+    return card(
+        ft.Row(
+            controls=[
+                icon_chip(icon, color=accent, bgcolor=soft, size=40),
+                ft.Column(controls=texts, spacing=2, tight=True, expand=True),
+            ],
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=16,
+        expand=True,
+    )
+
+
+def info_pair(label: str, value: str) -> ft.Container:
+    return ft.Container(
+        width=170,
+        content=ft.Column(
+            controls=[
+                ft.Text(label.upper(), size=10, weight=ft.FontWeight.W_600, color=COLORS.text_dim),
+                ft.Text(value, size=13, color=COLORS.text, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            ],
+            spacing=2,
+            tight=True,
+        ),
+    )
+
+
+def empty_state(
+    *,
+    icon: ft.IconData,
+    title: str,
+    message: str,
+    actions: Sequence[ft.Control] | None = None,
+    compact: bool = False,
+) -> ft.Container:
+    controls: list[ft.Control] = [
+        icon_chip(
+            icon,
+            color=COLORS.text_muted,
+            bgcolor=COLORS.surface_alt,
+            size=40 if compact else 48,
+        ),
+        ft.Text(title, size=14, weight=ft.FontWeight.W_600, color=COLORS.text, text_align=ft.TextAlign.CENTER),
+        ft.Text(message, size=12, color=COLORS.text_muted, text_align=ft.TextAlign.CENTER),
+    ]
+    if actions:
+        controls.append(ft.Row(controls=list(actions), spacing=8, alignment=ft.MainAxisAlignment.CENTER))
+    return ft.Container(
+        content=ft.Column(
+            controls=controls,
+            spacing=8,
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=20 if compact else 32,
+        alignment=ft.Alignment.CENTER,
+    )
+
+
+def divider() -> ft.Divider:
+    return ft.Divider(height=1, thickness=1, color=COLORS.border)
+
+
+# --------------------------------------------------------------------- buttons
+
+
+def _button_shape() -> ft.RoundedRectangleBorder:
+    return ft.RoundedRectangleBorder(radius=8)
+
+
+def primary_button(
+    label: str,
+    *,
+    icon: ft.IconData | None = None,
+    on_click: object | None = None,
+    disabled: bool = False,
+    tooltip: str | None = None,
+) -> ft.FilledButton:
+    return ft.FilledButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        disabled=disabled,
+        tooltip=tooltip,
+        style=ft.ButtonStyle(
+            bgcolor=COLORS.accent,
+            color="#FFFFFF",
+            elevation=0,
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_600),
+            icon_size=17,
+        ),
+    )
+
+
+def secondary_button(
+    label: str,
+    *,
+    icon: ft.IconData | None = None,
+    on_click: object | None = None,
+    disabled: bool = False,
+    tooltip: str | None = None,
+    height: int | None = None,
+) -> ft.OutlinedButton:
+    return ft.OutlinedButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        disabled=disabled,
+        tooltip=tooltip,
+        height=height,
+        style=ft.ButtonStyle(
+            color=COLORS.text,
+            bgcolor=COLORS.surface,
+            side=ft.BorderSide(1, COLORS.border_strong),
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_500),
+            icon_size=17,
+        ),
+    )
+
+
+def danger_button(
+    label: str,
+    *,
+    icon: ft.IconData | None = None,
+    on_click: object | None = None,
+) -> ft.FilledButton:
+    return ft.FilledButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        style=ft.ButtonStyle(
+            bgcolor=COLORS.error,
+            color="#2A0C0C",
+            elevation=0,
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_600),
+            icon_size=17,
+        ),
+    )
+
+
+def ghost_button(
+    label: str,
+    *,
+    icon: ft.IconData | None = None,
+    on_click: object | None = None,
+    disabled: bool = False,
+    tooltip: str | None = None,
+    color: str = COLORS.text_muted,
+    height: int | None = None,
+) -> ft.TextButton:
+    return ft.TextButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        disabled=disabled,
+        tooltip=tooltip,
+        height=height,
+        style=ft.ButtonStyle(
+            color=color,
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_500),
+            icon_size=17,
+        ),
+    )
+
+
+def compact_text_button(
+    label: str,
+    *,
+    icon: ft.IconData | None = None,
+    on_click: object | None = None,
+    disabled: bool = False,
+    tooltip: str | None = None,
+    color: str = COLORS.accent,
+) -> ft.TextButton:
+    return ft.TextButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        disabled=disabled,
+        tooltip=tooltip,
+        height=32,
+        style=ft.ButtonStyle(
+            color=color,
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+            text_style=ft.TextStyle(size=12, weight=ft.FontWeight.W_600),
+            icon_size=15,
+        ),
+    )
+
+
+def icon_button(
+    icon: ft.IconData,
+    *,
+    tooltip: str,
+    on_click: object | None = None,
+    color: str = COLORS.text_muted,
+    disabled: bool = False,
+) -> ft.IconButton:
+    return ft.IconButton(
+        icon=icon,
+        tooltip=tooltip,
+        icon_color=color,
+        icon_size=18,
+        width=32,
+        height=32,
+        on_click=on_click,
+        disabled=disabled,
+        style=ft.ButtonStyle(shape=_button_shape()),
+    )
+
+
+# ----------------------------------------------------------------------- forms
+
+
+def styled_text_field(
+    *,
+    label: str | None = None,
+    value: str = "",
+    hint_text: str | None = None,
+    on_change: object | None = None,
+    on_submit: object | None = None,
+    keyboard_type: ft.KeyboardType = ft.KeyboardType.TEXT,
+    error: str | None = None,
+    helper: str | None = None,
+    prefix_icon: ft.IconData | None = None,
+    autofocus: bool = False,
+    multiline: bool = False,
+    min_lines: int | None = None,
+    max_lines: int | None = None,
+    read_only: bool = False,
+    expand: bool = False,
+    dense: bool = False,
+) -> ft.TextField:
+    return ft.TextField(
+        label=label,
+        value=value,
+        hint_text=hint_text,
+        on_change=on_change,
+        on_submit=on_submit,
+        keyboard_type=keyboard_type,
+        error=error,
+        helper=helper,
+        prefix_icon=prefix_icon,
+        autofocus=autofocus,
+        multiline=multiline,
+        min_lines=min_lines,
+        max_lines=max_lines,
+        read_only=read_only,
+        expand=expand,
+        dense=dense,
+        text_size=14,
+        color=COLORS.text,
+        cursor_color=COLORS.accent,
+        label_style=ft.TextStyle(size=12, color=COLORS.text_muted),
+        hint_style=ft.TextStyle(size=13, color=COLORS.text_dim),
+        error_style=ft.TextStyle(size=12, color=COLORS.error),
+        helper_style=ft.TextStyle(size=12, color=COLORS.text_dim),
+        filled=True,
+        fill_color=COLORS.surface_alt,
+        border=ft.OutlineInputBorder(border_radius=8),
+        border_color=COLORS.border_strong,
+        focused_border_color=COLORS.accent,
+        content_padding=ft.Padding.symmetric(horizontal=12, vertical=12),
+    )
+
+
+def styled_dropdown(
+    *,
+    label: str | None = None,
+    value: str | None = None,
+    options: Sequence[ft.DropdownOption],
+    on_select: object | None = None,
+    hint_text: str | None = None,
+    error_text: str | None = None,
+    expand: bool = False,
+) -> ft.Dropdown:
+    return ft.Dropdown(
+        label=label,
+        value=value,
+        options=list(options),
+        on_select=on_select,
+        hint_text=hint_text,
+        error_text=error_text,
+        expand=expand,
+        editable=False,
+        enable_filter=False,
+        text_size=14,
+        color=COLORS.text,
+        label_style=ft.TextStyle(size=12, color=COLORS.text_muted),
+        hint_style=ft.TextStyle(size=13, color=COLORS.text_dim),
+        error_style=ft.TextStyle(size=12, color=COLORS.error),
+        helper_style=ft.TextStyle(size=12, color=COLORS.text_dim),
+        filled=True,
+        fill_color=COLORS.surface_alt,
+        border=ft.OutlineInputBorder(border_radius=8),
+        border_color=COLORS.border_strong,
+        focused_border_color=COLORS.accent,
+        content_padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+    )
+
+
+def form_error_text() -> ft.Text:
+    return ft.Text("", size=12, color=COLORS.error, visible=False)
+
+
+def set_form_error(error_text: ft.Text, message: str | None) -> None:
+    error_text.value = message or ""
+    error_text.visible = bool(message)

@@ -1,0 +1,40 @@
+[project]
+name = "animation-factory"
+version = "0.1.0"
+description = "Production tool for turning AI-generated character art into game-ready 2D animation assets for Godot 4."
+readme = "README.md"
+authors = [
+    { name = "samirammar", email = "samirammar.officially@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "flet[desktop]>=1.2.2",
+    "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+]
+
+[project.optional-dependencies]
+rembg = [
+    "rembg[cpu]>=2.0.98",
+]
+
+[project.scripts]
+animation-factory = "animation_factory.main:cli"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "animation_factory"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

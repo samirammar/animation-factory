@@ -1,0 +1,551 @@
+"""Application shell: navigation, state, actions, and dialog orchestration."""
+
+from __future__ import annotations
+
+import logging
+from functools import partial
+from pathlib import Path
+
+import flet as ft
+
+from ..core.config import SettingsStore
+from ..core.events import AppEvent, EventBus
+from ..core.models import Project
+from ..core.project_manager import ProjectError, ProjectManager
+from ..features.dashboard.view import build_dashboard
+from ..features.projects.dialogs import ConfirmDialog, DuplicateProjectDialog, NewProjectDialog
+from ..features.settings.view import build_settings_view
+from .components.planned import build_planned_section
+from .components.primitives import badge, secondary_button
+from .navigation import NAV_SECTIONS, NavSection, get_section
+from .theme import COLORS, SIDEBAR_WIDTH, configure_page, version_label
+
+logger = logging.getLogger(__name__)
+
+_SECTION_IDS = {section.id for section in NAV_SECTIONS}
+
+_SNACK_STYLES: dict[str, tuple[str, ft.IconData, str]] = {
+    "info": (COLORS.surface_hover, ft.Icons.INFO_OUTLINED, COLORS.accent),
+    "success": (COLORS.success_soft, ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success),
+    "error": (COLORS.error_soft, ft.Icons.ERROR_OUTLINE, COLORS.error),
+    "warning": (COLORS.warning_soft, ft.Icons.WARNING_AMBER, COLORS.warning),
+}
+
+
+def _shorten(value: str, limit: int) -> str:
+    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+class FactoryApp:
+    """Owns the Flet page, current selection, and open project."""
+
+    def __init__(self, page: ft.Page, settings_store: SettingsStore | None = None) -> None:
+        self.page = page
+        self.settings_store = settings_store or SettingsStore()
+        self.event_bus = EventBus()
+        self.manager = ProjectManager(self.settings_store, event_bus=self.event_bus)
+        self.file_picker = ft.FilePicker()
+        self.current_project: Project | None = None
+        self.selected_section_id = "dashboard"
+        self.startup_error: str | None = None
+        self._mounted = False
+
+        self._sidebar_holder = ft.Container(width=SIDEBAR_WIDTH)
+        self._topbar_holder = ft.Container()
+        self._content = ft.ListView(
+            expand=True,
+            spacing=0,
+            padding=ft.Padding.only(left=28, right=28, top=24, bottom=30),
+        )
+        self._root = ft.Row(
+            expand=True,
+            spacing=0,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                self._sidebar_holder,
+                ft.Column(
+                    expand=True,
+                    spacing=0,
+                    controls=[self._topbar_holder, self._content],
+                ),
+            ],
+        )
+
+    # -------------------------------------------------------------- lifecycle
+
+    def start(self) -> None:
+        configure_page(self.page)
+        self.page.services.append(self.file_picker)
+
+        self.settings_store.settings  # trigger load so load_error is populated
+        settings_warning = self.settings_store.load_error
+        self._restore_last_project()
+
+        self._render()
+        self.page.add(self._root)
+        self._mounted = True
+        self.page.update()
+
+        if self.startup_error:
+            self.show_snack(self.startup_error, kind="error")
+        if settings_warning:
+            self.show_snack(
+                "Settings could not be read; defaults were restored. "
+                "The old file was kept as settings.json.corrupt.",
+                kind="warning",
+            )
+
+    def _restore_last_project(self) -> None:
+        settings = self.settings_store.settings
+        if not settings.restore_last_project or settings.last_project_path is None:
+            return
+        try:
+            self.current_project = self.manager.open_project(settings.last_project_path)
+        except ProjectError as exc:
+            logger.info("Could not reopen last project: %s", exc)
+            self.startup_error = f"Could not reopen the last project: {exc}"
+            self.settings_store.set_last_project(None)
+
+    # --------------------------------------------------------------- rendering
+
+    def navigate(self, section_id: str) -> None:
+        if section_id not in _SECTION_IDS or section_id == self.selected_section_id:
+            return
+        self.selected_section_id = section_id
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._render()
+        if self._mounted:
+            self.page.update()
+
+    def _render(self) -> None:
+        self._sidebar_holder.content = self._build_sidebar()
+        self._topbar_holder.content = self._build_topbar()
+        self._content.controls = [self._build_current_view()]
+
+    def _current_section(self) -> NavSection:
+        return get_section(self.selected_section_id)
+
+    def _build_current_view(self) -> ft.Control:
+        if self.selected_section_id == "dashboard":
+            return build_dashboard(self)
+        if self.selected_section_id == "settings":
+            return build_settings_view(self)
+        return build_planned_section(self._current_section())
+
+    def _build_sidebar(self) -> ft.Control:
+        project = self.current_project
+
+        brand = ft.Row(
+            controls=[
+                ft.Container(
+                    content=ft.Icon(ft.Icons.ANIMATION, color="#FFFFFF", size=20),
+                    width=36,
+                    height=36,
+                    bgcolor=COLORS.accent,
+                    border_radius=10,
+                    alignment=ft.Alignment.CENTER,
+                ),
+                ft.Text(
+                    "Animation Factory",
+                    size=15,
+                    weight=ft.FontWeight.BOLD,
+                    color=COLORS.text,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                    expand=True,
+                ),
+            ],
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        if project is not None:
+            project_card: ft.Container = ft.Container(
+                padding=12,
+                bgcolor=COLORS.surface,
+                border=ft.Border.all(1, COLORS.border),
+                border_radius=10,
+                on_click=partial(self.navigate, "dashboard"),
+                ink=True,
+                tooltip="Open the dashboard",
+                content=ft.Column(
+                    controls=[
+                        ft.Text(
+                            "OPEN PROJECT",
+                            size=10,
+                            weight=ft.FontWeight.W_600,
+                            color=COLORS.text_dim,
+                        ),
+                        ft.Text(
+                            project.name,
+                            size=13,
+                            weight=ft.FontWeight.W_600,
+                            color=COLORS.text,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Text(
+                            f"{project.frame_width}×{project.frame_height} px · "
+                            f"{project.default_fps} FPS",
+                            size=11,
+                            color=COLORS.text_muted,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    ],
+                    spacing=2,
+                    tight=True,
+                ),
+            )
+        else:
+            project_card = ft.Container(
+                padding=12,
+                bgcolor=COLORS.surface,
+                border=ft.Border.all(1, COLORS.border),
+                border_radius=10,
+                on_click=partial(self.navigate, "dashboard"),
+                ink=True,
+                tooltip="Open the dashboard",
+                content=ft.Row(
+                    controls=[
+                        ft.Icon(ft.Icons.FOLDER_OPEN_OUTLINED, size=18, color=COLORS.text_dim),
+                        ft.Column(
+                            controls=[
+                                ft.Text(
+                                    "NO PROJECT OPEN",
+                                    size=10,
+                                    weight=ft.FontWeight.W_600,
+                                    color=COLORS.text_dim,
+                                ),
+                                ft.Text(
+                                    "Go to Dashboard",
+                                    size=12,
+                                    color=COLORS.text_muted,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
+                            spacing=1,
+                            tight=True,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        nav_items: list[ft.Control] = []
+        for section in NAV_SECTIONS:
+            selected = section.id == self.selected_section_id
+            nav_items.append(
+                ft.TextButton(
+                    content=ft.Row(
+                        controls=[
+                            ft.Icon(
+                                section.selected_icon if selected else section.icon,
+                                size=19,
+                                color=COLORS.accent if selected else COLORS.text_muted,
+                            ),
+                            ft.Text(
+                                section.label,
+                                size=13,
+                                weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_400,
+                                color=COLORS.text if selected else COLORS.text_muted,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    width=SIDEBAR_WIDTH - 28,
+                    height=40,
+                    on_click=partial(self.navigate, section.id),
+                    style=ft.ButtonStyle(
+                        bgcolor=COLORS.accent_soft if selected else None,
+                        alignment=ft.Alignment.CENTER_LEFT,
+                        shape=ft.RoundedRectangleBorder(radius=8),
+                        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+                    ),
+                )
+            )
+
+        footer = ft.Column(
+            controls=[
+                ft.Divider(height=1, thickness=1, color=COLORS.border),
+                ft.Row(
+                    controls=[
+                        ft.Text(version_label(), size=11, color=COLORS.text_dim),
+                        ft.Container(expand=True),
+                        ft.Text("Godot 4 pipeline", size=11, color=COLORS.text_dim),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ],
+            spacing=10,
+            tight=True,
+        )
+
+        return ft.Container(
+            expand=True,
+            bgcolor=COLORS.sidebar,
+            border=ft.Border.only(right=ft.BorderSide(1, COLORS.border)),
+            padding=ft.Padding.only(left=14, right=14, top=18, bottom=14),
+            content=ft.Column(
+                expand=True,
+                spacing=14,
+                controls=[
+                    brand,
+                    project_card,
+                    ft.Text(
+                        "WORKSPACE",
+                        size=10,
+                        weight=ft.FontWeight.W_600,
+                        color=COLORS.text_dim,
+                    ),
+                    ft.Column(controls=nav_items, spacing=4, tight=True),
+                    ft.Container(expand=True),
+                    footer,
+                ],
+            ),
+        )
+
+    def _build_topbar(self) -> ft.Control:
+        section = self._current_section()
+        project = self.current_project
+
+        left = ft.Row(
+            controls=[
+                ft.Icon(
+                    section.selected_icon if section.available else section.icon,
+                    size=16,
+                    color=COLORS.text_muted,
+                ),
+                ft.Text(
+                    section.label,
+                    size=13,
+                    weight=ft.FontWeight.W_600,
+                    color=COLORS.text,
+                    max_lines=1,
+                ),
+            ],
+            spacing=8,
+            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        right_controls: list[ft.Control] = []
+        if project is not None:
+            right_controls.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                    bgcolor=COLORS.surface,
+                    border=ft.Border.all(1, COLORS.border),
+                    border_radius=99,
+                    tooltip=str(project.directory) if project.directory is not None else None,
+                    content=ft.Row(
+                        controls=[
+                            ft.Icon(ft.Icons.FOLDER_OUTLINED, size=15, color=COLORS.success),
+                            ft.Text(
+                                _shorten(project.name, 30),
+                                size=12,
+                                color=COLORS.text,
+                                max_lines=1,
+                            ),
+                        ],
+                        spacing=6,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
+            right_controls.append(
+                secondary_button(
+                    "Save",
+                    icon=ft.Icons.SAVE_OUTLINED,
+                    on_click=self.request_save_project,
+                    tooltip="Save project.json",
+                )
+            )
+        else:
+            right_controls.append(
+                badge("No project open", color=COLORS.text_muted, bgcolor=COLORS.surface_alt)
+            )
+
+        return ft.Container(
+            padding=ft.Padding.symmetric(horizontal=28, vertical=10),
+            border=ft.Border.only(bottom=ft.BorderSide(1, COLORS.border)),
+            content=ft.Row(
+                controls=[
+                    left,
+                    ft.Container(expand=True),
+                    ft.Row(
+                        controls=right_controls,
+                        spacing=10,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+    # ---------------------------------------------------------------- feedback
+
+    def show_snack(self, message: str, *, kind: str = "info") -> None:
+        bgcolor, icon, icon_color = _SNACK_STYLES.get(kind, _SNACK_STYLES["info"])
+        snack = ft.SnackBar(
+            content=ft.Row(
+                controls=[
+                    ft.Icon(icon, color=icon_color, size=18),
+                    ft.Container(
+                        content=ft.Text(message, size=13, color=COLORS.text),
+                        expand=True,
+                    ),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            behavior=ft.SnackBarBehavior.FLOATING,
+            bgcolor=bgcolor,
+            show_close_icon=True,
+            close_icon_color=COLORS.text_muted,
+            duration=5000,
+            margin=16,
+            shape=ft.RoundedRectangleBorder(radius=10),
+        )
+        self.page.show_dialog(snack)
+        self.page.update()
+
+    # -------------------------------------------------------------- file pickers
+
+    async def pick_directory(self, *, dialog_title: str, initial: str | None = None) -> str | None:
+        if initial:
+            expanded = Path(initial).expanduser()
+            initial_dir = str(expanded) if expanded.is_dir() else None
+        else:
+            initial_dir = None
+        try:
+            return await self.file_picker.get_directory_path(
+                dialog_title=dialog_title,
+                initial_directory=initial_dir,
+            )
+        except Exception as exc:  # native dialog boundary
+            logger.exception("Directory picker failed")
+            self.show_snack(f"Could not open the folder dialog: {exc}", kind="error")
+            return None
+
+    async def pick_project_file(self) -> str | None:
+        try:
+            files = await self.file_picker.pick_files(
+                dialog_title="Import project.json",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["json"],
+                allow_multiple=False,
+            )
+        except Exception as exc:  # native dialog boundary
+            logger.exception("File picker failed")
+            self.show_snack(f"Could not open the file dialog: {exc}", kind="error")
+            return None
+        if not files:
+            return None
+        path = files[0].path
+        if not path:
+            self.show_snack("The selected file has no accessible path.", kind="error")
+            return None
+        return path
+
+    # ----------------------------------------------------------- project actions
+
+    def activate_project(self, project: Project, *, message: str | None = None) -> None:
+        self.current_project = project
+        self.selected_section_id = "dashboard"
+        self.refresh()
+        if message:
+            self.show_snack(message, kind="success")
+
+    def open_project(self, path: str | Path, *, imported: bool = False) -> bool:
+        try:
+            project = (
+                self.manager.import_project(path) if imported else self.manager.open_project(path)
+            )
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return False
+        verb = "Imported" if imported else "Opened"
+        self.activate_project(project, message=f"{verb} '{project.name}'")
+        return True
+
+    def request_new_project(self) -> None:
+        NewProjectDialog(self).open()
+
+    def request_duplicate_project(self) -> None:
+        if self.current_project is None:
+            return
+        DuplicateProjectDialog(self).open()
+
+    async def request_open_project(self) -> None:
+        settings = self.settings_store.settings
+        path = await self.pick_directory(
+            dialog_title="Open a project folder",
+            initial=str(settings.default_projects_root),
+        )
+        if path:
+            self.open_project(path)
+
+    async def request_import_project(self) -> None:
+        path = await self.pick_project_file()
+        if path:
+            self.open_project(path, imported=True)
+
+    def request_open_recent(self, path: str | Path) -> None:
+        self.open_project(path)
+
+    def request_remove_recent(self, path: str | Path) -> None:
+        self.manager.remove_recent(path)
+        self.refresh()
+        self.show_snack("Removed from recent projects")
+
+    def request_save_project(self) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        try:
+            self.manager.save_project(project)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        self.refresh()
+        self.show_snack(f"Saved '{project.name}'", kind="success")
+
+    def request_close_project(self) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        self.current_project = None
+        self.settings_store.set_last_project(None)
+        self.event_bus.emit(AppEvent.PROJECT_CLOSED, project)
+        self.refresh()
+        self.show_snack(f"Closed '{project.name}'")
+
+    def request_clear_recents(self) -> None:
+        def clear() -> None:
+            self.settings_store.clear_recent_projects()
+            self.event_bus.emit(AppEvent.RECENTS_CHANGED)
+            self.refresh()
+            self.show_snack("Recent projects cleared")
+
+        ConfirmDialog(
+            self,
+            title="Clear recent projects?",
+            message=(
+                "All entries are removed from the recent projects list. Project folders and "
+                "project files on disk are not touched."
+            ),
+            confirm_label="Clear list",
+            on_confirm=clear,
+            danger=True,
+        ).open()

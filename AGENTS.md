@@ -1,0 +1,109 @@
+# AGENTS.md — Development Rules for Animation Factory
+
+Read `docs/plan.md` (product requirements) and `docs/task-breakdown.md`
+(milestones, dependencies, acceptance criteria) before changing code.
+
+## Commands
+
+```bash
+uv sync                       # install dependencies from uv.lock
+uv run pytest                 # run tests (must pass before a feature is complete)
+uv run animation-factory      # run the desktop app
+uv run python -m animation_factory
+```
+
+- Use **uv exclusively** for dependencies: `uv add`, `uv add --dev`,
+  `uv add --optional <group>`. Never use `pip`, Conda, or Docker.
+- Keep `pyproject.toml` and `uv.lock` in sync. Commit both.
+- `rembg` is an optional extra (`uv sync --extra rembg`); core features must
+  import and work without it.
+- No AI API integrations, no cloud dependencies for local processing, no
+  network requirement at runtime. Use local models/engines only when explicitly
+  selected by the user.
+
+## Architecture boundaries
+
+- `core/` — domain models, validation, project/settings persistence, events.
+  Must not import `flet`, `ui`, or `features`.
+- `processing/` (created from Milestone 2 onward) — pure image/CPU work and
+  file staging. Must not import `flet` or `ui`; accepts callbacks/cancellation
+  tokens and reports progress. Must be usable from tests and scripts headlessly.
+- `features/` — feature-specific UI and dialogs. Call `core`/`processing`
+  services; do not reimplement persistence or image logic in views.
+- `ui/` — application shell, navigation, theme, shared components.
+- Views never perform blocking processing on the Flet event loop. Run long work
+  off the UI thread (`page.run_thread` / worker threads) with progress reporting
+  and cancellation, then marshal updates back to the UI.
+
+## Non-negotiable safety rules
+
+1. **Never modify, downscale, or overwrite original source artwork.** Copy
+   imports into `sources/`; write derived files only to `working/`, `approved/`,
+   `spritesheets/`, or `exports/`.
+2. Use atomic writes (`animation_factory.utils.files.atomic_write_json` /
+   `atomic_write_text`) for project metadata, settings, manifests, and any file
+   whose partial state would corrupt user work.
+3. Never silently drop a frame. Report empty/duplicate/invalid frames and let
+   the user decide.
+4. Background removal and destructive-looking edits must be undoable and must
+   never touch the original source copy.
+5. Do not invent Godot file formats. Generated resources must match Godot 4
+   syntax and be validated (structural tests plus headless Godot verification
+   when the binary is available).
+
+## Project file contract
+
+- `project.json` stores portable metadata only. `Project.directory` is a
+  runtime binding and is excluded from serialization.
+- Increment `PROJECT_SCHEMA_VERSION` and add an explicit migration in
+  `ProjectManager.open_project` whenever the schema changes incompatibly.
+  Newer-version files must be rejected with a clear `ProjectValidationError`.
+- Character/animation data lives inside `project.json`; relative paths are
+  preferred for project-owned files (reference images, frames, exports).
+- Application-level settings (recents, last project, default projects folder)
+  live only in `settings.json` under the app data dir — never inside a project.
+
+## UI conventions
+
+- Dark palette and spacing come from `ui/theme.py` (`COLORS`, `SIDEBAR_WIDTH`);
+  component builders live in `ui/components/primitives.py`. Do not hardcode a
+  second set of colors or button styles in feature views.
+- Flet 1.x API only: `ft.run(...)`, `ft.Page.show_dialog(...)` /
+  `pop_dialog(...)`, `ft.FilledButton` / `OutlinedButton` / `TextButton`,
+  `ft.Icons.*`. `ElevatedButton` no longer exists.
+- Flet event handlers may take zero args or one event arg, sync or async.
+  **Do not use `lambda x=value: ...` as a click handler** — Flet counts default
+  params and will pass the event object into `x`. Use `functools.partial` or a
+  zero-argument nested function for closures.
+- Navigation sections not yet implemented in the current milestone must render
+  `build_planned_section(...)` with the milestone number and planned
+  capabilities — never a dead button or a fake working screen.
+- User-facing errors are shown inline for form validation and via `show_snack`
+  for action failures; never silent failures or raw tracebacks.
+
+## Code conventions
+
+- Python 3.12+, full type hints, `from __future__ import annotations`.
+- Modular feature-based layout per `docs/plan.md`; keep functions/classes
+  clearly named; avoid speculative abstractions and global mutable state.
+- Use Pydantic v2 models for persisted data (`StrEnum`, `field_validator`,
+  `model_validator`, `ConfigDict`).
+- Raise domain errors (`ProjectError` subclasses) from core services; UI catches
+  them and reports cleanly.
+- No placeholder implementations of real functionality. Work for a milestone is
+  complete only when its acceptance criteria and tests pass.
+
+## Tests
+
+- pytest tests live in `tests/unit/` (and `tests/integration/` for multi-stage
+  flows) with reusable fixtures in `tests/conftest.py`.
+- Every processing module (frame detection, extraction, background removal,
+  normalization, alignment, sprite sheet builder, Godot export, project
+  persistence) requires deterministic tests built on generated/synthetic images
+  stored under `tests/fixtures/` (or created in `tmp_path`).
+- Tests must not depend on real user artwork, network access, or a Flet window.
+- Keep `uv run pytest` green after every change. Do not mark a feature complete
+  while its tests fail.
+- When adding user-visible behavior, verify the actual Flet surface (launch app,
+  check layout/state) in addition to unit tests. For headless verification use a
+  temporary probe script; do not leave throwaway scripts in the repository.

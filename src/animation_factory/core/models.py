@@ -1,0 +1,375 @@
+"""Pydantic models for projects, characters, animations, and app settings."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .constants import (
+    DEFAULT_FPS,
+    DEFAULT_FRAME_HEIGHT,
+    DEFAULT_FRAME_WIDTH,
+    DEFAULT_PROJECTS_FOLDER_NAME,
+    MAX_FPS,
+    MAX_FRAME_SIZE,
+    MAX_RECENT_PROJECTS,
+    MIN_FPS,
+    MIN_FRAME_SIZE,
+    PROJECT_SCHEMA_VERSION,
+)
+
+
+def utcnow() -> datetime:
+    """Timezone-aware UTC timestamp used for all persisted dates."""
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    """Generate a new opaque identifier."""
+    return uuid.uuid4().hex
+
+
+def _clean_name(value: str, *, label: str, max_length: int) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{label} cannot be blank.")
+    if len(cleaned) > max_length:
+        raise ValueError(f"{label} must be at most {max_length} characters.")
+    return cleaned
+
+
+def _clean_id(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("ID cannot be blank.")
+    return cleaned
+
+
+class TargetEngine(StrEnum):
+    GODOT_4 = "godot_4"
+
+    @property
+    def label(self) -> str:
+        return "Godot 4"
+
+
+class ExportFormat(StrEnum):
+    PNG_FRAMES = "png_frames"
+    SPRITE_SHEETS = "sprite_sheets"
+
+    @property
+    def label(self) -> str:
+        if self is ExportFormat.PNG_FRAMES:
+            return "Individual PNG frames"
+        return "Sprite sheets"
+
+
+class PivotMode(StrEnum):
+    CENTER = "center"
+    BOTTOM_CENTER = "bottom_center"
+    BOTTOM_LEFT = "bottom_left"
+    BOTTOM_RIGHT = "bottom_right"
+    CUSTOM = "custom"
+
+    @property
+    def label(self) -> str:
+        return {
+            PivotMode.CENTER: "Center",
+            PivotMode.BOTTOM_CENTER: "Bottom center",
+            PivotMode.BOTTOM_LEFT: "Bottom left",
+            PivotMode.BOTTOM_RIGHT: "Bottom right",
+            PivotMode.CUSTOM: "Custom coordinates",
+        }[self]
+
+
+class PlaybackDirection(StrEnum):
+    FORWARD = "forward"
+    REVERSE = "reverse"
+    PING_PONG = "ping_pong"
+
+    @property
+    def label(self) -> str:
+        return {
+            PlaybackDirection.FORWARD: "Forward",
+            PlaybackDirection.REVERSE: "Reverse",
+            PlaybackDirection.PING_PONG: "Ping-pong",
+        }[self]
+
+
+class JobStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+
+    @property
+    def label(self) -> str:
+        return {
+            JobStatus.PENDING: "Pending",
+            JobStatus.RUNNING: "Running",
+            JobStatus.COMPLETED: "Completed",
+            JobStatus.FAILED: "Failed",
+            JobStatus.CANCELLED: "Cancelled",
+            JobStatus.INTERRUPTED: "Interrupted",
+        }[self]
+
+
+class PivotConfig(BaseModel):
+    """Pivot definition expressed for a frame canvas.
+
+    ``x`` and ``y`` are normalized coordinates in the range 0..1 and are only
+    used when ``mode`` is :attr:`PivotMode.CUSTOM`. ``0, 0`` is the top-left
+    corner of the canvas, ``1, 1`` the bottom-right corner.
+    """
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    mode: PivotMode = PivotMode.BOTTOM_CENTER
+    x: float | None = Field(default=None, ge=0.0, le=1.0)
+    y: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _require_custom_coordinates(self) -> "PivotConfig":
+        if self.mode is PivotMode.CUSTOM and (self.x is None or self.y is None):
+            raise ValueError("Custom pivot requires both x and y coordinates.")
+        return self
+
+
+class Animation(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    id: str = Field(default_factory=new_id)
+    name: str
+    fps: int = Field(default=DEFAULT_FPS, ge=MIN_FPS, le=MAX_FPS)
+    loop: bool = True
+    playback_direction: PlaybackDirection = PlaybackDirection.FORWARD
+    frames: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        return _clean_name(value, label="Animation name", max_length=60)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _clean_id(value)
+
+    @field_validator("frames")
+    @classmethod
+    def _validate_frames(cls, frames: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for frame_id in frames:
+            value = frame_id.strip()
+            if not value:
+                raise ValueError("Frame IDs cannot be blank.")
+            cleaned.append(value)
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Frame IDs must be unique within an animation.")
+        return cleaned
+
+
+class Character(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    id: str = Field(default_factory=new_id)
+    name: str
+    description: str = ""
+    art_style: str = ""
+    reference_images: list[str] = Field(default_factory=list)
+    frame_width: int | None = Field(default=None, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    frame_height: int | None = Field(default=None, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    pivot: PivotConfig = Field(default_factory=PivotConfig)
+    animations: list[Animation] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        return _clean_name(value, label="Character name", max_length=80)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _clean_id(value)
+
+    @model_validator(mode="after")
+    def _validate_contents(self) -> "Character":
+        if (self.frame_width is None) != (self.frame_height is None):
+            raise ValueError("frame_width and frame_height must be set together.")
+        seen_ids: set[str] = set()
+        seen_names: set[str] = set()
+        for animation in self.animations:
+            if animation.id in seen_ids:
+                raise ValueError(f"Duplicate animation ID: '{animation.id}'.")
+            seen_ids.add(animation.id)
+            key = animation.name.casefold()
+            if key in seen_names:
+                raise ValueError(f"Duplicate animation name: '{animation.name}'.")
+            seen_names.add(key)
+        return self
+
+
+class ExportRecord(BaseModel):
+    """One completed export, shown in the dashboard's export history."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    id: str = Field(default_factory=new_id)
+    created_at: datetime = Field(default_factory=utcnow)
+    format: ExportFormat = ExportFormat.SPRITE_SHEETS
+    destination: str = ""
+    character_names: list[str] = Field(default_factory=list)
+    animation_count: int = Field(default=0, ge=0)
+    frame_count: int = Field(default=0, ge=0)
+
+
+class ProcessingJob(BaseModel):
+    """Persisted state of a background pipeline job."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    id: str = Field(default_factory=new_id)
+    label: str
+    stage: str
+    status: JobStatus = JobStatus.PENDING
+    progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    error: str | None = None
+    character_id: str | None = None
+    animation_id: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, value: str) -> str:
+        return _clean_name(value, label="Job label", max_length=120)
+
+
+class Project(BaseModel):
+    """Portable project configuration stored as ``project.json``.
+
+    ``directory`` is a runtime binding to the folder that contains the project
+    file. It is never serialized, so a project folder can be moved or imported
+    elsewhere without breaking.
+    """
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    schema_version: int = PROJECT_SCHEMA_VERSION
+    id: str = Field(default_factory=new_id)
+    name: str
+    description: str = ""
+    target_engine: TargetEngine = TargetEngine.GODOT_4
+    frame_width: int = Field(default=DEFAULT_FRAME_WIDTH, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    frame_height: int = Field(default=DEFAULT_FRAME_HEIGHT, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    default_fps: int = Field(default=DEFAULT_FPS, ge=MIN_FPS, le=MAX_FPS)
+    default_export_format: ExportFormat = ExportFormat.SPRITE_SHEETS
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+    characters: list[Character] = Field(default_factory=list)
+    export_history: list[ExportRecord] = Field(default_factory=list)
+    processing_jobs: list[ProcessingJob] = Field(default_factory=list)
+    directory: Path | None = Field(default=None, exclude=True)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        return _clean_name(value, label="Project name", max_length=80)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _clean_id(value)
+
+    @field_validator("schema_version")
+    @classmethod
+    def _validate_schema_version(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("schema_version must be at least 1.")
+        if value > PROJECT_SCHEMA_VERSION:
+            raise ValueError(
+                f"Project uses schema version {value}, but this application "
+                f"supports up to version {PROJECT_SCHEMA_VERSION}."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_contents(self) -> "Project":
+        seen_ids: set[str] = set()
+        seen_names: set[str] = set()
+        for character in self.characters:
+            if character.id in seen_ids:
+                raise ValueError(f"Duplicate character ID: '{character.id}'.")
+            seen_ids.add(character.id)
+            key = character.name.casefold()
+            if key in seen_names:
+                raise ValueError(f"Duplicate character name: '{character.name}'.")
+            seen_names.add(key)
+        return self
+
+    @property
+    def character_count(self) -> int:
+        return len(self.characters)
+
+    @property
+    def animation_count(self) -> int:
+        return sum(len(character.animations) for character in self.characters)
+
+    @property
+    def processed_frame_count(self) -> int:
+        return sum(
+            len(animation.frames)
+            for character in self.characters
+            for animation in character.animations
+        )
+
+    @property
+    def pending_jobs(self) -> list[ProcessingJob]:
+        return [
+            job
+            for job in self.processing_jobs
+            if job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        ]
+
+    @property
+    def pending_job_count(self) -> int:
+        return len(self.pending_jobs)
+
+    def recent_exports(self, limit: int = 5) -> list[ExportRecord]:
+        ordered = sorted(self.export_history, key=lambda record: record.created_at, reverse=True)
+        return ordered[:limit]
+
+
+class RecentProject(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    path: Path
+    name: str = ""
+    last_opened: datetime = Field(default_factory=utcnow)
+
+
+class AppSettings(BaseModel):
+    """User-level settings persisted in the application data directory."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="ignore")
+
+    default_projects_root: Path = Field(
+        default_factory=lambda: Path.home() / DEFAULT_PROJECTS_FOLDER_NAME
+    )
+    recent_projects: list[RecentProject] = Field(default_factory=list)
+    max_recent_projects: int = Field(default=MAX_RECENT_PROJECTS, ge=1, le=50)
+    restore_last_project: bool = True
+    last_project_path: Path | None = None
+
+    @field_validator("default_projects_root")
+    @classmethod
+    def _expand_root(cls, value: Path) -> Path:
+        return value.expanduser()

@@ -766,8 +766,8 @@ class FrameEditorView:
             try:
                 self.session.undo()
                 self.app.manager.save_project(self.project)
-            except ProjectError:
-                pass
+            except ProjectError as rollback_exc:
+                logger.warning("Could not roll back frame edit after save failure: %s", rollback_exc)
             self.app.refresh()
             self.app.show_snack(f"Could not save frame edit: {exc}", kind="error")
             return False

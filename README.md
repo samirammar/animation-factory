@@ -8,7 +8,7 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ## Status
 
-**Milestones 1–6 are implemented.**
+**Milestones 1–7 are implemented.**
 
 ### Milestone 1 — Foundation
 
@@ -214,8 +214,45 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   output path, SpriteFrames resources and file list, and an Open Export Folder
   action.
 
-Milestone 7 (finalization: end-to-end integration/performance/packaging work)
-remains. See [`docs/task-breakdown.md`](docs/task-breakdown.md) for details.
+### Milestone 7 — Finalization
+
+- **End-to-end integration tests** (`tests/integration/test_full_pipeline.py`):
+  deterministic headless flow from synthetic sprite-sheet detection and manual
+  grid extraction through background removal, normalization/alignment, QC
+  approval, sprite sheet generation, Godot export (with optional real headless
+  Godot validation), project reopen and artifact/metadata verification. Also
+  covers cancellation/failure recovery around extraction, processing stage
+  writes, and interrupted jobs.
+- **Performance**: `scripts/benchmark_large_sheet.py` benchmarks a 4096×4096
+  sheet with 110 frames through import, extraction, processing, and sheet build;
+  `scripts/benchmark_copies.py` records before/after copy-optimization timings.
+  Removed redundant full-frame conversions/copies in RGBA loading, background
+  passthrough, extraction planning, sprite composition, and unclipped alpha
+  compositing. See [`docs/performance.md`](docs/performance.md) for measured
+  timings and UI-thread guarantees.
+- **Error handling and recovery audit**: processing stage outputs are now
+  written into sibling staging directories and swapped atomically, with leftover
+  staging/backup recovery and prior output preservation on failure/cancel;
+  sprite sheet PNG + JSON publish as a transactional pair with rollback;
+  previously swallowed cleanup/restore/manifest errors now log at appropriate
+  levels while user-facing errors surface inline or via snackbars. Regression
+  tests cover failed/cancelled stage writes and failed sheet publication.
+- **Documentation**: final README workflow, Godot import instructions,
+  [`docs/schema-reference.md`](docs/schema-reference.md) for `project.json`,
+  sheet/export metadata and `.tres` contracts, [`docs/performance.md`](docs/performance.md),
+  and [`CHANGELOG.md`](CHANGELOG.md) release notes.
+- **Fedora Linux packaging**: `packaging/build_bundle.sh` builds a
+  self-contained x86_64 desktop bundle (`dist/animation-factory-0.1.0-linux-x86_64.tar.gz`)
+  containing a private CPython 3.12 runtime, relocatable virtual environment with
+  locked dependencies, bundled Flet desktop client, application wheel, launcher,
+  `.desktop` entry, 256px/SVG icons, and `install.sh` (supports `--prefix` and
+  installs under `~/.local` by default). No repository checkout or network is
+  required at runtime. Verified extraction/install/`--version`/UI launch and
+  project create/open from an isolated `/tmp` installation. See
+  [`packaging/README.md`](packaging/README.md).
+
+See [`docs/task-breakdown.md`](docs/task-breakdown.md) for the full milestone
+breakdown.
 
 ## Requirements
 
@@ -226,6 +263,9 @@ remains. See [`docs/task-breakdown.md`](docs/task-breakdown.md) for details.
 - Optional: a Godot 4 binary named `godot` on `PATH` to run real headless
   resource-load validation during export. Without it, exports still run full
   structural validation and the UI clearly reports Godot validation as skipped.
+- For building the standalone Fedora bundle: `uv` and network access during the
+  build only (to resolve/cache locked packages and the Flet desktop client).
+  The resulting bundle runs offline.
 
 No Conda or Docker required. No network access is required at runtime after the
 initial dependency install and Flet desktop client cache.
@@ -305,6 +345,15 @@ and only needed when AI background removal is selected.
 14. To use the export in Godot 4: copy the contents of `exports/godot/` into
     your project root, open the project once so Godot imports the PNGs, then
     run `tools/setup_animations.gd` from the Script editor on your target scene.
+15. To install the standalone desktop app on Fedora Linux:
+    ```bash
+    ./packaging/build_bundle.sh
+    tar -xzf dist/animation-factory-0.1.0-linux-x86_64.tar.gz -C /tmp
+    /tmp/animation-factory-0.1.0-linux-x86_64/install.sh
+    ~/.local/bin/animation-factory
+    ```
+    See [`packaging/README.md`](packaging/README.md); the bundle is
+    self-contained and runs without a repository checkout.
 
 ## Data layout
 
@@ -399,7 +448,14 @@ src/animation_factory/
 │   ├── theme.py             # dark palette + Flet theme
 │   └── components/          # primitives, dialogs, thumbnails, planned view
 └── utils/
-    └── files.py             # atomic writes, unique paths, slugify
+    └── files.py             # atomic writes, unique paths, slugify, slugs
+packaging/                   # Fedora bundle: launcher, desktop entry, icons, installer
+scripts/                     # benchmark_large_sheet.py, benchmark_copies.py
+tests/
+├── unit/                    # deterministic unit tests
+└── integration/             # end-to-end headless pipeline tests
+docs/                        # plan, task breakdown, schema reference, performance
+CHANGELOG.md                 # release notes
 ```
 
 UI code never performs image processing or file persistence directly; views call
@@ -424,7 +480,16 @@ copying when duplicating animations. Milestone 6 tests cover sheet layout
 arithmetic/pixel exactness, metadata, atomic staging/cleanup, re-export
 idempotency, `.tres` structure, validation failures, export history, and a
 real Godot headless load test (skipped with an explicit reason when `godot` is
-not on `PATH`).
+not on `PATH`). Integration tests in `tests/integration/` exercise the complete
+headless sheet-to-Godot pipeline, reopen verification, and cancel/failure
+recovery.
+
+Benchmarks are documented in [`docs/performance.md`](docs/performance.md):
+
+```bash
+uv run python scripts/benchmark_large_sheet.py --json
+uv run python scripts/benchmark_copies.py
+```
 
 ## Milestones
 
@@ -436,4 +501,14 @@ not on `PATH`).
 | 4 | Animation Studio preview + Frame Editor | Implemented |
 | 5 | Quality Control checks + reports | Implemented |
 | 6 | Sprite Sheet Generator + Godot 4 export | Implemented |
-| 7 | Integration tests, performance, docs, Fedora packaging | Planned |
+| 7 | Integration tests, performance, docs, Fedora packaging | Implemented |
+
+## Reference
+
+- [`docs/schema-reference.md`](docs/schema-reference.md) — `project.json`,
+  workspace layout, sprite sheet metadata, Godot export package/`.tres` schema.
+- [`docs/performance.md`](docs/performance.md) — large-sheet timings, copy
+  optimization before/after, UI responsiveness.
+- [`packaging/README.md`](packaging/README.md) — standalone Fedora Linux bundle
+  build/install/verification.
+- [`CHANGELOG.md`](CHANGELOG.md) — release notes.

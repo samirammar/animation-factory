@@ -150,3 +150,56 @@ def test_sheet_paths_avoid_slug_collisions(manager: ProjectManager, tmp_path: Pa
     p2, m2 = sprite_service.sheet_relative_paths(project, char1.id, a2.id)
     assert p1 != p2 and m1 != m2
     assert p1.startswith("spritesheets/")
+
+
+def test_sheet_write_failure_restores_previous_png_and_metadata(
+    manager: ProjectManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from animation_factory.core import sprite_service as sprite_module
+    from animation_factory.core.project_manager import ProjectStorageError
+
+    project, char_id, anim_id = _project(manager, tmp_path)
+    first = sprite_service.generate_sprite_sheet(project, char_id, anim_id)
+    first_png = first.png_path.read_bytes()
+    first_meta = first.metadata_path.read_bytes()
+    old_config = first.build.metadata["layout"]
+
+    real_replace = os.replace
+    failed = False
+
+    def failing_publish(src, dst, *args, **kwargs):
+        nonlocal failed
+        source = Path(src)
+        destination = Path(dst)
+        if (
+            not failed
+            and destination == first.metadata_path
+            and source.name.startswith(f".{first.metadata_path.name}.")
+            and source.name.endswith(".tmp")
+        ):
+            failed = True
+            raise OSError("disk full (simulated)")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(sprite_module.os, "replace", failing_publish)
+    config = SpriteSheetConfig(layout=SpriteSheetLayout.VERTICAL)
+    with pytest.raises(ProjectStorageError, match="Could not write sprite sheet"):
+        sprite_service.generate_sprite_sheet(project, char_id, anim_id, config=config)
+    monkeypatch.undo()
+    assert failed is True
+    assert first.png_path.read_bytes() == first_png
+    assert first.metadata_path.read_bytes() == first_meta
+    leftover = [
+        child.name
+        for child in first.png_path.parent.iterdir()
+        if child.name not in {first.png_path.name, first.metadata_path.name}
+    ]
+    assert leftover == []
+    # Failed publish must not silently switch the saved config.
+    animation = character_service.get_animation(
+        character_service.get_character(project, char_id), anim_id
+    )
+    assert animation.sheet_config.layout is SpriteSheetLayout.HORIZONTAL
+    assert old_config["type"] == animation.sheet_config.layout.value

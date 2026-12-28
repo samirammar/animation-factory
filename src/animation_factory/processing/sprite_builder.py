@@ -205,7 +205,7 @@ def build_sprite_sheet(
     layout = compute_sheet_layout(frames, spec)
     sheet = Image.new("RGBA", (layout.width, layout.height), (0, 0, 0, 0))
     for frame, rect in zip(frames, layout.rects):
-        rgba = frame.image.convert("RGBA")
+        rgba = frame.image if frame.image.mode == "RGBA" else frame.image.convert("RGBA")
         # A direct RGBA paste onto a transparent RGBA sheet preserves every
         # channel exactly (including semi-transparent pixels).
         sheet.paste(rgba, (rect.x, rect.y))

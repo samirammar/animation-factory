@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
+import logging
+import os
 import threading
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +30,8 @@ from .models import Animation, Character, Project, SpriteSheetConfig
 from .project_manager import ProjectStorageError
 
 ProgressCallback = Callable[[float], None]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -299,6 +305,72 @@ def build_sheet_from_final(
     )
 
 
+def _publish_sheet_pair(
+    png_path: Path,
+    metadata_path: Path,
+    png_bytes: bytes,
+    metadata: dict[str, Any],
+) -> None:
+    """Publish PNG + JSON as one logical artifact, restoring old files on failure."""
+    try:
+        png_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise
+    token = uuid.uuid4().hex
+    temp_png = png_path.with_name(f".{png_path.name}.{token}.tmp")
+    temp_json = metadata_path.with_name(f".{metadata_path.name}.{token}.tmp")
+    backup_png = png_path.with_name(f".{png_path.name}.{token}.old")
+    backup_json = metadata_path.with_name(f".{metadata_path.name}.{token}.old")
+    had_png = png_path.is_file()
+    had_json = metadata_path.is_file()
+    png_moved = False
+    json_moved = False
+    new_png = False
+    new_json = False
+    try:
+        atomic_write_bytes(temp_png, png_bytes)
+        atomic_write_json(temp_json, metadata)
+        if had_png:
+            os.replace(png_path, backup_png)
+            png_moved = True
+        if had_json:
+            os.replace(metadata_path, backup_json)
+            json_moved = True
+        os.replace(temp_png, png_path)
+        new_png = True
+        os.replace(temp_json, metadata_path)
+        new_json = True
+    except BaseException:
+        if new_png and not png_moved:
+            with contextlib.suppress(OSError):
+                png_path.unlink()
+        if new_json and not json_moved:
+            with contextlib.suppress(OSError):
+                metadata_path.unlink()
+        if png_moved and backup_png.exists():
+            try:
+                os.replace(backup_png, png_path)
+            except OSError as exc:
+                logger.error("Could not restore sprite sheet PNG '%s': %s", png_path, exc)
+        if json_moved and backup_json.exists():
+            try:
+                os.replace(backup_json, metadata_path)
+            except OSError as exc:
+                logger.error(
+                    "Could not restore sprite sheet metadata '%s': %s",
+                    metadata_path,
+                    exc,
+                )
+        for leftover in (temp_png, temp_json, backup_png, backup_json):
+            with contextlib.suppress(OSError):
+                leftover.unlink()
+        raise
+    for leftover in (temp_png, temp_json, backup_png, backup_json):
+        with contextlib.suppress(OSError):
+            if leftover.exists():
+                leftover.unlink()
+
+
 def generate_sprite_sheet(
     project: Project,
     character_id: str,
@@ -326,8 +398,9 @@ def generate_sprite_sheet(
     png_path = project_dir / build.png_relative
     metadata_path = project_dir / build.metadata_relative
     try:
-        atomic_write_bytes(png_path, build.png_bytes)
-        atomic_write_json(metadata_path, build.metadata)
+        _publish_sheet_pair(
+            png_path, metadata_path, build.png_bytes, build.metadata
+        )
     except OSError as exc:
         raise ProjectStorageError(
             f"Could not write sprite sheet for '{animation.name}': {exc}"

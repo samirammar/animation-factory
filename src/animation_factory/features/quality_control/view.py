@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from datetime import datetime
 from functools import partial
@@ -42,6 +43,8 @@ from .dialog import QualityThresholdsDialog
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
+
+logger = logging.getLogger(__name__)
 
 _SEVERITY_ORDER = {
     QualitySeverity.ERROR: 0,
@@ -908,6 +911,7 @@ class QualityControlView:
             self._finish_busy(error=str(exc))
             return
         except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Quality checks failed unexpectedly")
             if self._disposed or token != self._run_token:
                 return
             self._finish_busy(error=f"Unexpected quality check error: {exc}")

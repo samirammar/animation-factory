@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Animation Factory">
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#0B0F14"/>
+  <rect x="34" y="48" width="188" height="160" rx="28" fill="#152441" stroke="#4C8DFF" stroke-width="10"/>
+  <g fill="#4C8DFF">
+    <rect x="52" y="64" width="20" height="16" rx="4"/>
+    <rect x="96" y="64" width="20" height="16" rx="4"/>
+    <rect x="140" y="64" width="20" height="16" rx="4"/>
+    <rect x="184" y="64" width="20" height="16" rx="4"/>
+    <rect x="52" y="176" width="20" height="16" rx="4"/>
+    <rect x="96" y="176" width="20" height="16" rx="4"/>
+    <rect x="140" y="176" width="20" height="16" rx="4"/>
+    <rect x="184" y="176" width="20" height="16" rx="4"/>
+  </g>
+  <path d="M106 96 L106 160 L164 128 Z" fill="#E7EDF5"/>
+</svg>

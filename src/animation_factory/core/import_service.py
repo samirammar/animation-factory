@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
 from collections.abc import Sequence
@@ -36,6 +37,8 @@ from .project_manager import (
 )
 
 MANIFEST_SCHEMA_VERSION = 1
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -121,7 +124,7 @@ def discard_staged_import(project: Project, staged: StagedImport) -> None:
         try:
             imports_root.rmdir()  # succeeds only when no other imports remain
         except OSError:
-            pass
+            logger.debug("Import staging root not empty after cleanup: %s", imports_root)
 
 
 def build_sheet_plan(
@@ -326,8 +329,12 @@ def accept_extraction(
             if manifest_backup is not None:
                 try:
                     atomic_write_bytes(manifest_file, manifest_backup)
-                except OSError:
-                    pass
+                except OSError as restore_exc:
+                    logger.error(
+                        "Could not restore previous frame manifest '%s': %s",
+                        manifest_file,
+                        restore_exc,
+                    )
             else:
                 manifest_file.unlink(missing_ok=True)
         else:

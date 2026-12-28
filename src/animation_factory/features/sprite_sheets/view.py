@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import threading
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,8 @@ from ...ui.theme import COLORS
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
+
+logger = logging.getLogger(__name__)
 
 _PREVIEW_WIDTH = 760
 _PREVIEW_HEIGHT = 360
@@ -673,6 +676,7 @@ class SpriteSheetView:
             self.app.page.update()
             return
         except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Sprite sheet preview failed unexpectedly")
             if self._disposed or token != self._preview_token:
                 return
             self._set_preview_placeholder(
@@ -812,6 +816,7 @@ class SpriteSheetView:
             status = JobStatus.FAILED
             error_message = str(exc)
         except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Sprite sheet generation failed unexpectedly")
             status = JobStatus.FAILED
             error_message = f"Unexpected sprite sheet error: {exc}"
         else:

@@ -15,8 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import shutil
+import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +51,8 @@ from .models import (
 )
 
 ProgressCallback = Callable[[float], None]
+
+logger = logging.getLogger(__name__)
 
 STAGES: tuple[ProcessingStage, ...] = (
     ProcessingStage.BACKGROUND_REMOVAL,
@@ -423,6 +429,40 @@ def _compute_alignment_stage(
     return outputs, metadata, {"pivot_mode": spec.pivot_mode, "foot_contact": spec.foot_contact}
 
 
+def _recover_stage_leftovers(
+    parent: Path, out_dir: Path, stage: ProcessingStage
+) -> None:
+    """Clean abandoned staging folders and restore an interrupted swap backup."""
+    for child in parent.glob(f".{stage.value}_staging_*"):
+        try:
+            shutil.rmtree(child)
+        except OSError as exc:
+            logger.warning("Could not remove abandoned stage staging '%s': %s", child, exc)
+    backups = sorted(parent.glob(f".{stage.value}_old_*"))
+    if not backups:
+        return
+    if not out_dir.exists():
+        try:
+            os.replace(backups[0], out_dir)
+            logger.warning(
+                "Recovered previous '%s' stage output from interrupted swap.", stage.value
+            )
+            backups = backups[1:]
+        except OSError as exc:
+            logger.error(
+                "Could not restore interrupted '%s' stage backup '%s': %s",
+                stage.value,
+                backups[0],
+                exc,
+            )
+            return
+    for old in backups:
+        try:
+            shutil.rmtree(old)
+        except OSError as exc:
+            logger.warning("Could not remove old stage backup '%s': %s", old, exc)
+
+
 def _write_stage(
     project: Project,
     character: Character,
@@ -437,77 +477,111 @@ def _write_stage(
     progress: ProgressCallback | None,
     cancel_event: threading.Event | None,
 ) -> dict[str, Any]:
+    """Write a stage into a sibling staging folder, then swap atomically.
+
+    A failed or cancelled write never modifies an existing stage output or its
+    manifest: the previous directory is moved aside only for the final swap and
+    restored if the swap fails.
+    """
     out_dir = stage_dir(project, character.id, animation.id, stage)
+    parent = out_dir.parent
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise PipelineError(f"Could not create stage output folder: {exc}") from exc
-
-    entries: list[dict[str, Any]] = []
-    total = len(images)
-    for index, (frame, image, meta) in enumerate(zip(bundle.frames, images, metadata)):
-        _check_cancel(cancel_event)
-        file_name = f"frame_{index:04d}.png"
-        target = out_dir / file_name
-        temp = out_dir / f".tmp-{stage.value}-{index:04d}.png"
-        try:
-            image.save(temp, format="PNG")
-            os.replace(temp, target)
-        except BaseException as exc:
-            temp.unlink(missing_ok=True)
-            if isinstance(exc, OSError):
-                raise PipelineError(f"Could not write stage frame: {exc}") from exc
-            raise
-        entries.append(
-            {
-                "id": frame.id,
-                "index": index,
-                "file": file_name,
-                "source_file": frame.file,
-                "width": image.width,
-                "height": image.height,
-                **meta,
-            }
-        )
-        _report(progress, 0.85 * (index + 1) / total if total else 0.85)
-
-    warnings: list[str] = []
-    if stage is ProcessingStage.PIVOT_ALIGNMENT:
-        clipped = [entry["index"] for entry in entries if entry.get("clipped")]
-        if clipped:
-            preview = ", ".join(f"#{index + 1}" for index in clipped[:5])
-            more = f" and {len(clipped) - 5} more" if len(clipped) > 5 else ""
-            warnings.append(
-                f"{len(clipped)} frame{'s' if len(clipped) != 1 else ''} extend beyond the "
-                f"canvas after alignment (frames {preview}{more})."
-            )
-    manifest: dict[str, Any] = {
-        "schema_version": STAGE_MANIFEST_SCHEMA_VERSION,
-        "stage": stage.value,
-        "fingerprint": fingerprint,
-        "character_id": character.id,
-        "animation_id": animation.id,
-        "updated_at": utcnow().isoformat(),
-        "frame_count": len(entries),
-        "settings": _stage_settings(stage, config),
-        **extra,
-        "warnings": warnings,
-        "frames": entries,
-    }
+    _recover_stage_leftovers(parent, out_dir, stage)
     try:
-        atomic_write_json(out_dir / "manifest.json", manifest)
+        staging = Path(
+            tempfile.mkdtemp(prefix=f".{stage.value}_staging_", dir=parent)
+        )
     except OSError as exc:
-        raise PipelineError(f"Could not write stage manifest: {exc}") from exc
+        raise PipelineError(f"Could not create stage staging folder: {exc}") from exc
+    backup = parent / f".{stage.value}_old_{uuid.uuid4().hex}"
 
-    keep = {entry["file"] for entry in entries}
-    for child in out_dir.glob("frame_*.png"):
-        if child.name not in keep:
+    try:
+        entries: list[dict[str, Any]] = []
+        total = len(images)
+        for index, (frame, image, meta) in enumerate(zip(bundle.frames, images, metadata)):
+            _check_cancel(cancel_event)
+            file_name = f"frame_{index:04d}.png"
             try:
-                child.unlink()
-            except OSError:
-                pass  # stale output is harmless; manifest already excludes it
-    _report(progress, 1.0)
-    return manifest
+                image.save(staging / file_name, format="PNG")
+            except OSError as exc:
+                raise PipelineError(f"Could not write stage frame: {exc}") from exc
+            entries.append(
+                {
+                    "id": frame.id,
+                    "index": index,
+                    "file": file_name,
+                    "source_file": frame.file,
+                    "width": image.width,
+                    "height": image.height,
+                    **meta,
+                }
+            )
+            _report(progress, 0.85 * (index + 1) / total if total else 0.85)
+
+        warnings: list[str] = []
+        if stage is ProcessingStage.PIVOT_ALIGNMENT:
+            clipped = [entry["index"] for entry in entries if entry.get("clipped")]
+            if clipped:
+                preview = ", ".join(f"#{index + 1}" for index in clipped[:5])
+                more = f" and {len(clipped) - 5} more" if len(clipped) > 5 else ""
+                warnings.append(
+                    f"{len(clipped)} frame{'s' if len(clipped) != 1 else ''} extend beyond the "
+                    f"canvas after alignment (frames {preview}{more})."
+                )
+        manifest: dict[str, Any] = {
+            "schema_version": STAGE_MANIFEST_SCHEMA_VERSION,
+            "stage": stage.value,
+            "fingerprint": fingerprint,
+            "character_id": character.id,
+            "animation_id": animation.id,
+            "updated_at": utcnow().isoformat(),
+            "frame_count": len(entries),
+            "settings": _stage_settings(stage, config),
+            **extra,
+            "warnings": warnings,
+            "frames": entries,
+        }
+        try:
+            atomic_write_json(staging / "manifest.json", manifest)
+        except OSError as exc:
+            raise PipelineError(f"Could not write stage manifest: {exc}") from exc
+        _check_cancel(cancel_event)
+
+        if out_dir.exists():
+            os.replace(out_dir, backup)
+        try:
+            os.replace(staging, out_dir)
+        except BaseException:
+            if backup.exists() and not out_dir.exists():
+                os.replace(backup, out_dir)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        _report(progress, 1.0)
+        return manifest
+    except BaseException as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        if backup.exists():
+            if not out_dir.exists():
+                try:
+                    os.replace(backup, out_dir)
+                except OSError as restore_exc:
+                    logger.error(
+                        "Could not restore previous '%s' stage output for '%s': %s",
+                        stage.value,
+                        animation.id,
+                        restore_exc,
+                    )
+            else:
+                shutil.rmtree(backup, ignore_errors=True)
+        if isinstance(exc, OSError):
+            raise PipelineError(
+                f"Could not publish stage '{stage.value}': {exc}"
+            ) from exc
+        raise
 
 
 def _stage_entries_match(
@@ -546,7 +620,13 @@ def _try_load_fresh_stage(
     for entry in entries:
         try:
             images.append(load_rgba(directory / entry["file"]))
-        except ImageLoadError:
+        except ImageLoadError as exc:
+            logger.debug(
+                "Stage '%s' failed freshness check reading '%s': %s",
+                stage.value,
+                entry["file"],
+                exc,
+            )
             return None
     return images
 

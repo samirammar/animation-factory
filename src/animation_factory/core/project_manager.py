@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,9 @@ from .models import (
     new_id,
     utcnow,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class ProjectError(Exception):
@@ -319,7 +323,12 @@ class ProjectManager:
                         if manifest_file.is_file():
                             try:
                                 data = read_json(manifest_file)
-                            except (OSError, ValueError):
+                            except (OSError, ValueError) as exc:
+                                logger.warning(
+                                    "Could not read frame manifest during migration '%s': %s",
+                                    manifest_file,
+                                    exc,
+                                )
                                 data = None
                             if isinstance(data, dict) and isinstance(
                                 data.get("frames"), list

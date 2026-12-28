@@ -535,3 +535,126 @@ def test_processing_models_validate_values(manager: ProjectManager) -> None:
     assert normalized.color == "#AABBCC"
     config = ProcessingConfig()
     assert config.background.mode is BackgroundRemovalMode.NONE
+
+
+def test_failed_or_cancelled_stage_write_preserves_previous_output(
+    manager: ProjectManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, char_id, anim_id, _sources, _originals = _prepare_animation(
+        manager, tmp_path
+    )
+    _configure(
+        manager,
+        project,
+        char_id,
+        anim_id,
+        background=BackgroundRemovalConfig(
+            mode=BackgroundRemovalMode.COLOR, color="#FFFFFF", tolerance=0
+        ),
+    )
+    first = processing_service.run_stage(
+        project, char_id, anim_id, ProcessingStage.BACKGROUND_REMOVAL
+    )
+    out_dir = processing_service.stage_dir(
+        project, char_id, anim_id, ProcessingStage.BACKGROUND_REMOVAL
+    )
+    hashes_before = {
+        child.name: hashlib.sha256(child.read_bytes()).hexdigest()
+        for child in sorted(out_dir.iterdir())
+        if child.is_file()
+    }
+    manifest_before = (out_dir / "manifest.json").read_bytes()
+
+    # Change settings so a new fingerprint is written, then fail while writing
+    # the new manifest: the previous stage output must stay intact.
+    _configure(
+        manager,
+        project,
+        char_id,
+        anim_id,
+        background=BackgroundRemovalConfig(
+            mode=BackgroundRemovalMode.COLOR, color="#FFFFFF", tolerance=20
+        ),
+    )
+
+    def failing_manifest(*args, **kwargs):
+        raise OSError("disk full (simulated)")
+
+    monkeypatch.setattr(processing_service, "atomic_write_json", failing_manifest)
+    with pytest.raises(PipelineError, match="Could not write stage manifest"):
+        processing_service.run_stage(
+            project, char_id, anim_id, ProcessingStage.BACKGROUND_REMOVAL
+        )
+    monkeypatch.undo()
+    assert (out_dir / "manifest.json").read_bytes() == manifest_before
+    assert {
+        child.name: hashlib.sha256(child.read_bytes()).hexdigest()
+        for child in sorted(out_dir.iterdir())
+        if child.is_file()
+    } == hashes_before
+    assert not [p for p in out_dir.parent.iterdir() if p.name.startswith(".")]
+    assert first["fingerprint"] == processing_service._read_stage_manifest(
+        out_dir / "manifest.json"
+    )["fingerprint"]
+
+    # Cancel after one frame has been written into staging: existing output
+    # remains untouched and no staging directory is left behind.
+    _configure(
+        manager,
+        project,
+        char_id,
+        anim_id,
+        background=BackgroundRemovalConfig(
+            mode=BackgroundRemovalMode.COLOR, color="#FFFFFF", tolerance=35
+        ),
+    )
+    cancel = threading.Event()
+
+    def cancel_after_first_write(value: float) -> None:
+        if value > 0.75:
+            cancel.set()
+
+    with pytest.raises(ProcessingCancelled):
+        processing_service.run_stage(
+            project,
+            char_id,
+            anim_id,
+            ProcessingStage.BACKGROUND_REMOVAL,
+            progress=cancel_after_first_write,
+            cancel_event=cancel,
+        )
+    assert (out_dir / "manifest.json").read_bytes() == manifest_before
+    assert {
+        child.name: hashlib.sha256(child.read_bytes()).hexdigest()
+        for child in sorted(out_dir.iterdir())
+        if child.is_file()
+    } == hashes_before
+    assert not [p for p in out_dir.parent.iterdir() if p.name.startswith(".")]
+
+
+def test_abandoned_stage_staging_and_backup_are_recovered(
+    manager: ProjectManager, tmp_path: Path
+) -> None:
+    project, char_id, anim_id, _sources, _originals = _prepare_animation(
+        manager, tmp_path
+    )
+    _configure(manager, project, char_id, anim_id)
+    stage = ProcessingStage.NORMALIZATION
+    processing_service.run_stage(project, char_id, anim_id, stage)
+    out_dir = processing_service.stage_dir(project, char_id, anim_id, stage)
+    parent = out_dir.parent
+    stale_staging = parent / f".{stage.value}_staging_abandoned"
+    stale_staging.mkdir()
+    (stale_staging / "partial.txt").write_text("partial", encoding="utf-8")
+    # Simulate a crash after moving the old output aside but before the swap.
+    crashed_backup = parent / f".{stage.value}_old_abandoned"
+    out_dir.rename(crashed_backup)
+
+    manifest = processing_service.run_stage(project, char_id, anim_id, stage)
+    assert manifest["stage"] == stage.value
+    assert out_dir.is_dir()
+    assert not stale_staging.exists()
+    assert not crashed_backup.exists()
+    assert not [child for child in parent.iterdir() if child.name.startswith(".")]
+    status = processing_service.stage_status(project, char_id, anim_id, stage)
+    assert status.fresh is True

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Animation Factory
+Comment=Turn character art into Godot 4 animation assets
+Exec=animation-factory
+Icon=animation-factory
+Terminal=false
+Categories=Graphics;2DGraphics;
+StartupNotify=true
+StartupWMClass=animation-factory

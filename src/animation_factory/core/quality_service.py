@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +44,8 @@ from .project_manager import (
     ProjectValidationError,
     format_validation_error,
 )
+
+logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[float], None]
 
@@ -110,9 +113,11 @@ def _load_extracted_entries(
         return {}, False
     try:
         data = read_json(manifest_file)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        logger.debug("Could not read extracted manifest '%s': %s", manifest_file, exc)
         return {}, False
     if not isinstance(data, dict) or not isinstance(data.get("frames"), list):
+        logger.debug("Malformed extracted manifest '%s'", manifest_file)
         return {}, False
     entries: dict[str, dict[str, Any]] = {}
     for entry in data["frames"]:
@@ -182,7 +187,8 @@ def animation_fingerprint(
     if manifest_file.is_file():
         try:
             manifest_digest = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
-        except OSError:
+        except OSError as exc:
+            logger.debug("Could not fingerprint manifest '%s': %s", manifest_file, exc)
             manifest_digest = ""
     payload = {
         "quality_engine_version": QUALITY_ENGINE_VERSION,

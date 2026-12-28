@@ -47,6 +47,10 @@ def format_hex_color(rgb: tuple[int, int, int]) -> str:
     return f"#{red:02X}{green:02X}{blue:02X}"
 
 
+def _rgba_image(image: Image.Image) -> Image.Image:
+    return image if image.mode == "RGBA" else image.convert("RGBA")
+
+
 def _check_cancel(cancel_event: threading.Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise ProcessingCancelled("Operation cancelled.")
@@ -58,7 +62,7 @@ def sample_border_color(image: Image.Image) -> str:
     Backgrounds in AI sprite sheets usually touch at least one border; the
     modal border colour is a reliable starting point that the user can edit.
     """
-    rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+    rgba = np.asarray(_rgba_image(image), dtype=np.uint8)
     if rgba.size == 0:
         raise BackgroundRemovalError("Cannot sample a background colour from an empty image.")
     border = np.concatenate(
@@ -91,7 +95,8 @@ def remove_background_color(
     if tolerance < 0 or tolerance > 100:
         raise BackgroundRemovalError("Tolerance must be between 0 and 100.")
     target = np.array(parse_hex_color(color), dtype=np.int32)
-    rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+    rgba_image = _rgba_image(image)
+    rgba = np.asarray(rgba_image, dtype=np.uint8)
     if rgba.size == 0:
         raise BackgroundRemovalError("Cannot remove the background of an empty image.")
 
@@ -101,14 +106,14 @@ def remove_background_color(
     threshold = (tolerance / 100.0) * _MAX_RGB_DISTANCE
     candidates = (alpha == 255) & (distance <= threshold + 1e-9)
     if not candidates.any():
-        return image.convert("RGBA").copy()
+        return rgba_image.copy()
 
     _check_cancel(cancel_event)
     component_count, labels = cv2.connectedComponents(
         candidates.astype(np.uint8), connectivity=4
     )
     if component_count <= 1:
-        return image.convert("RGBA").copy()
+        return rgba_image.copy()
     border_labels = set(
         int(label)
         for label in np.concatenate(
@@ -117,7 +122,7 @@ def remove_background_color(
         if label != 0
     )
     if not border_labels:
-        return image.convert("RGBA").copy()
+        return rgba_image.copy()
 
     remove_mask = np.isin(labels, np.fromiter(border_labels, dtype=labels.dtype)) & candidates
     out = rgba.copy()
@@ -182,7 +187,7 @@ def apply_background_removal(
     """Apply the configured background mode to one RGBA frame."""
     _check_cancel(cancel_event)
     if mode == "none":
-        return image.convert("RGBA").copy()
+        return _rgba_image(image).copy()
     if mode == "color":
         return remove_background_color(
             image, color, tolerance=tolerance, cancel_event=cancel_event

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -44,6 +45,7 @@ from .project_manager import ProjectStorageError
 ProgressCallback = Callable[[float], None]
 
 EXPORT_GODOT_SUBDIR = "godot"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -631,8 +633,12 @@ def export_godot(
         if backup.exists() and not target_dir.exists():
             try:
                 os.replace(backup, target_dir)
-            except OSError:
-                pass
+            except OSError as restore_exc:
+                logger.error(
+                    "Could not restore previous Godot export '%s': %s",
+                    target_dir,
+                    restore_exc,
+                )
         elif backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
         raise

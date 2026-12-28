@@ -116,7 +116,9 @@ def open_image(path: str | Path) -> Image.Image:
                 raise ImageLoadError(
                     f"Unsupported image format '{image_format or 'unknown'}' in '{image_path.name}'."
                 )
-            return image.copy()
+            # Fully decoded by load(); returning it avoids a redundant full-frame
+            # copy. Each call opens a fresh image, so callers stay independent.
+            return image
     except ImageLoadError:
         raise
     except (UnidentifiedImageError, OSError, ValueError) as exc:
@@ -125,7 +127,8 @@ def open_image(path: str | Path) -> Image.Image:
 
 def load_rgba(path: str | Path) -> Image.Image:
     """Load an image and convert it to RGBA, preserving pixel values."""
-    return open_image(path).convert("RGBA")
+    image = open_image(path)
+    return image if image.mode == "RGBA" else image.convert("RGBA")
 
 
 def list_images_in_folder(folder: str | Path) -> list[Path]:

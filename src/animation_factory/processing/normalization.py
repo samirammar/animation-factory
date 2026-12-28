@@ -51,7 +51,8 @@ def _report(progress: ProgressCallback | None, value: float) -> None:
 
 
 def _content_bbox(image: Image.Image) -> tuple[int, int, int, int] | None:
-    return image.convert("RGBA").getchannel("A").getbbox()
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+    return rgba.getchannel("A").getbbox()
 
 
 def _composite_clipped(
@@ -63,6 +64,14 @@ def _composite_clipped(
     right = min(canvas.width, left + source.width)
     bottom = min(canvas.height, top + source.height)
     if right <= destination_left or bottom <= destination_top:
+        return
+    if (
+        destination_left == left
+        and destination_top == top
+        and right == left + source.width
+        and bottom == top + source.height
+    ):
+        canvas.alpha_composite(source, dest=(left, top))
         return
     cropped = source.crop(
         (
@@ -113,7 +122,7 @@ def normalize_frame(
     if scale <= 0:
         raise NormalizationError("Shared scale factor must be positive.")
 
-    rgba = image.convert("RGBA")
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     canvas = Image.new("RGBA", (spec.width, spec.height), (0, 0, 0, 0))
     original_bbox = _content_bbox(rgba)
     if original_bbox is None:

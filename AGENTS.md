@@ -39,6 +39,12 @@ uv run python -m animation_factory
   under `working/<character>/<animation>/stages/<stage>/`. Effective sources
   resolve `Animation.frame_meta[id].edited_path` first, otherwise the extracted
   manifest file.
+- `core/sprite_service.py` / `core/godot_export_service.py` — sprite sheet and
+  Godot export orchestration. Sheet PNG + JSON publish as a transactional pair;
+  Godot exports stage under `exports/.godot_staging_*`, validate, then swap
+  into `exports/godot/` atomically. Never publish partial exports or overwrite
+  a previous export on failure/cancellation. Processing stage outputs are also
+  written into sibling staging dirs and swapped atomically.
 - `core/frame_editor_service.py` — bounded undo/redo snapshots and frame ops
   (reorder/delete/duplicate/replace/rotate/flip/crop/offset/pivot override).
   Edited images are immutable content-addressed blobs under
@@ -153,8 +159,16 @@ uv run python -m animation_factory
 
 ## Tests
 
-- pytest tests live in `tests/unit/` (and `tests/integration/` for multi-stage
-  flows) with reusable fixtures in `tests/conftest.py`.
+- pytest tests live in `tests/unit/` and `tests/integration/` with reusable
+  fixtures in `tests/conftest.py`. Integration tests must run headlessly and
+  deterministically without network/Flet; real Godot tests skip with an
+  explicit reason when the binary is absent.
+- `scripts/benchmark_large_sheet.py` and `scripts/benchmark_copies.py` are the
+  performance measurement entry points; record timings in
+  `docs/performance.md` when changing hot image paths.
+- `packaging/` contains the reproducible Fedora bundle builder, launcher,
+  desktop entry, icons, and installer. Build output lives in gitignored
+  `build/`/`dist/`; do not commit build artifacts.
 - Every processing module (frame detection, extraction, background removal,
   normalization, alignment, sprite sheet builder, Godot export, project
   persistence) requires deterministic tests built on generated/synthetic images

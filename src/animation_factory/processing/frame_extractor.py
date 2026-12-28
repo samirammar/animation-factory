@@ -102,7 +102,7 @@ def plan_frames_from_sheet(
     """Crop ``regions`` from a sheet and flag empty / duplicate frames."""
     if not regions:
         raise ExtractionError("No frame regions to extract.")
-    rgba = image.convert("RGBA")
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     entries: list[tuple[str, Image.Image, FrameRegion | None]] = []
     for index, region in enumerate(regions):
         if region.right > rgba.width or region.bottom > rgba.height:
@@ -134,7 +134,7 @@ def plan_frames_from_images(
         raise ExtractionError("No images to extract.")
     entries: list[tuple[str, Image.Image, FrameRegion | None]] = []
     for label, image in sources:
-        entries.append((label, image.convert("RGBA"), None))
+        entries.append((label, image if image.mode == "RGBA" else image.convert("RGBA"), None))
     return _build_plan(
         entries,
         source_mode="individual_frames",

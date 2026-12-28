@@ -20,12 +20,15 @@ from ..features.characters.view import build_characters_view
 from ..features.dashboard.view import build_dashboard
 from ..features.frame_editor.view import FrameEditorView
 from ..features.frame_import.dialog import FrameImportDialog
+from ..features.godot_export.view import GodotExportView
 from ..features.preview.state import PreviewPreferences
 from ..features.preview.view import AnimationStudioView
 from ..features.processing.batch_dialog import BatchProcessDialog
 from ..features.processing.dialog import ProcessingDialog
 from ..features.projects.dialogs import ConfirmDialog, DuplicateProjectDialog, NewProjectDialog
+from ..features.quality_control.view import QualityControlView
 from ..features.settings.view import build_settings_view
+from ..features.sprite_sheets.view import SpriteSheetView
 from ..processing.image_loader import FILE_PICKER_IMAGE_EXTENSIONS
 from .components.planned import build_planned_section
 from .components.primitives import badge, secondary_button
@@ -168,6 +171,18 @@ class FactoryApp:
             return view.build()
         if self.selected_section_id == "frame_editor":
             view = FrameEditorView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
+        if self.selected_section_id == "quality_control":
+            view = QualityControlView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
+        if self.selected_section_id == "spritesheets":
+            view = SpriteSheetView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
+        if self.selected_section_id == "godot_export":
+            view = GodotExportView(self)
             self._view_cleanup = view.dispose
             return view.build()
         if self.selected_section_id == "settings":

@@ -41,3 +41,11 @@ class PipelineError(ProcessingError):
 
 class FrameOperationError(ProcessingError):
     """A frame editor image operation is invalid for the supplied image."""
+
+
+class SpriteSheetError(ProcessingError):
+    """A sprite sheet cannot be laid out or written."""
+
+
+class ExportError(ProcessingError):
+    """A Godot export could not be written or failed validation."""

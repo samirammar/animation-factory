@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import flet as ft
 
+from ...core import quality_service
 from ...core.constants import PROJECT_FILE_NAME
 from ...core.models import ExportRecord, JobStatus, ProcessingJob, Project, RecentProject
 from ...ui.components.primitives import (
@@ -237,12 +238,18 @@ def _project_summary_card(app: "FactoryApp", project: Project) -> ft.Control:
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
+    quality_summary = quality_service.project_quality_summary(project)
     facts = ft.Row(
         controls=[
             info_pair("Frame size", f"{project.frame_width} × {project.frame_height} px"),
             info_pair("Default FPS", f"{project.default_fps} fps"),
             info_pair("Export format", project.default_export_format.label),
             info_pair("Engine", project.target_engine.label),
+            info_pair(
+                "Quality approved",
+                f"{quality_summary.approved_animations} / {quality_summary.total_animations}",
+            ),
+            info_pair("Outdated reports", str(quality_summary.stale_reports)),
             info_pair("Created", _format_timestamp(project.created_at)),
             info_pair("Updated", _format_timestamp(project.updated_at)),
         ],
@@ -496,7 +503,10 @@ def _export_title(record: ExportRecord) -> str:
     destination = record.destination.strip()
     if not destination:
         return "Export"
-    return Path(destination).name or destination
+    name = Path(destination).name
+    if name == "godot":
+        return "Godot 4 export"
+    return name or destination
 
 
 def _recent_export_row(record: ExportRecord) -> ft.Control:

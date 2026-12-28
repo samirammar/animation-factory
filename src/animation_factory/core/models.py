@@ -265,6 +265,50 @@ class ProcessingConfig(BaseModel):
     alignment: AlignmentConfig = Field(default_factory=AlignmentConfig)
 
 
+class SpriteSheetLayout(StrEnum):
+    HORIZONTAL = "horizontal"
+    VERTICAL = "vertical"
+    GRID = "grid"
+
+    @property
+    def label(self) -> str:
+        return {
+            SpriteSheetLayout.HORIZONTAL: "Horizontal row",
+            SpriteSheetLayout.VERTICAL: "Vertical column",
+            SpriteSheetLayout.GRID: "Grid",
+        }[self]
+
+
+class SpriteSheetConfig(BaseModel):
+    """Per-animation sprite sheet layout settings."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    layout: SpriteSheetLayout = SpriteSheetLayout.HORIZONTAL
+    max_columns: int = Field(default=4, ge=1, le=256)
+    spacing_x: int = Field(default=0, ge=0, le=1024)
+    spacing_y: int = Field(default=0, ge=0, le=1024)
+    margin_left: int = Field(default=0, ge=0, le=4096)
+    margin_top: int = Field(default=0, ge=0, le=4096)
+    margin_right: int = Field(default=0, ge=0, le=4096)
+    margin_bottom: int = Field(default=0, ge=0, le=4096)
+    power_of_two: bool = False
+
+
+class GodotExportMethod(StrEnum):
+    INDIVIDUAL_FRAMES = "individual_frames"
+    SPRITE_SHEETS = "sprite_sheets"
+    BOTH = "both"
+
+    @property
+    def label(self) -> str:
+        return {
+            GodotExportMethod.INDIVIDUAL_FRAMES: "Method A — individual PNG frames",
+            GodotExportMethod.SPRITE_SHEETS: "Method B — sprite sheets",
+            GodotExportMethod.BOTH: "Both methods (frames + sheets)",
+        }[self]
+
+
 class FrameMeta(BaseModel):
     """Project-relative metadata for one ordered frame id.
 
@@ -305,6 +349,95 @@ class FrameMeta(BaseModel):
         return path.as_posix()
 
 
+class QualitySeverity(StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+    @property
+    def label(self) -> str:
+        return {
+            QualitySeverity.INFO: "Info",
+            QualitySeverity.WARNING: "Warning",
+            QualitySeverity.ERROR: "Error",
+        }[self]
+
+
+class QualityThresholds(BaseModel):
+    """Project-level thresholds for automated animation quality checks."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    alpha_content_threshold: int = Field(default=16, ge=1, le=254)
+    min_opaque_ratio: float = Field(default=0.005, gt=0.0, le=1.0)
+    duplicate_max_hash_distance: int = Field(default=4, ge=0, le=64)
+    edge_touch_margin_px: int = Field(default=0, ge=0, le=256)
+    max_interior_transparency: float = Field(default=0.80, ge=0.0, le=1.0)
+    position_drift_px: float = Field(default=4.0, ge=0.0, le=4096.0)
+    scale_height_tolerance: float = Field(default=0.25, ge=0.0, le=10.0)
+    scale_area_tolerance: float = Field(default=0.35, ge=0.0, le=10.0)
+    bbox_variation_tolerance: float = Field(default=0.45, ge=0.0, le=10.0)
+    bbox_aspect_tolerance: float = Field(default=0.35, ge=0.0, le=10.0)
+    motion_outlier_factor: float = Field(default=2.5, ge=1.0, le=100.0)
+    motion_min_difference: float = Field(default=0.08, ge=0.0, le=1.0)
+
+
+class QualityIssue(BaseModel):
+    """One potential quality issue identified for manual review."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    id: str = Field(default_factory=new_id)
+    animation_id: str = ""
+    frame_index: int | None = Field(default=None, ge=0)
+    frame_id: str | None = None
+    check: str
+    severity: QualitySeverity = QualitySeverity.WARNING
+    message: str
+    measured_value: float | int | str | None = None
+    threshold: float | int | str | None = None
+
+    @field_validator("check", "message")
+    @classmethod
+    def _validate_nonblank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Quality issue fields cannot be blank.")
+        return cleaned
+
+
+class QualityReport(BaseModel):
+    """Persisted quality report and manual approval state for one animation."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    animation_id: str
+    generated_at: datetime = Field(default_factory=utcnow)
+    fingerprint: str = ""
+    frame_count: int = Field(default=0, ge=0)
+    thresholds: QualityThresholds = Field(default_factory=QualityThresholds)
+    issues: list[QualityIssue] = Field(default_factory=list)
+    approved: bool = False
+    approval_note: str = Field(default="", max_length=500)
+    approved_at: datetime | None = None
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for issue in self.issues if issue.severity is QualitySeverity.ERROR)
+
+    @property
+    def warning_count(self) -> int:
+        return sum(1 for issue in self.issues if issue.severity is QualitySeverity.WARNING)
+
+    @property
+    def info_count(self) -> int:
+        return sum(1 for issue in self.issues if issue.severity is QualitySeverity.INFO)
+
+    @property
+    def has_errors(self) -> bool:
+        return self.error_count > 0
+
+
 class Animation(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -316,6 +449,8 @@ class Animation(BaseModel):
     frames: list[str] = Field(default_factory=list)
     frame_meta: dict[str, FrameMeta] = Field(default_factory=dict)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
+    quality_report: QualityReport | None = None
+    sheet_config: SpriteSheetConfig = Field(default_factory=SpriteSheetConfig)
 
     @field_validator("name")
     @classmethod
@@ -463,6 +598,8 @@ class Project(BaseModel):
     characters: list[Character] = Field(default_factory=list)
     export_history: list[ExportRecord] = Field(default_factory=list)
     processing_jobs: list[ProcessingJob] = Field(default_factory=list)
+    quality_thresholds: QualityThresholds = Field(default_factory=QualityThresholds)
+    godot_export_method: GodotExportMethod = GodotExportMethod.BOTH
     directory: Path | None = Field(default=None, exclude=True)
 
     @field_validator("name")

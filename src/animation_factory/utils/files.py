@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -100,3 +101,32 @@ def slugify(value: str, *, fallback: str = "project", max_length: int = 60) -> s
         slug = fallback
     slug = slug[:max_length].rstrip("-_")
     return slug or fallback
+
+
+
+def unique_slug_map(
+    items: Sequence[tuple[str, str]],
+    *,
+    fallback: str = "item",
+    max_length: int = 60,
+) -> dict[str, str]:
+    """Map stable ids to filesystem-safe slugs unique within one scope.
+
+    The first entry keeps the plain slug; collisions append a short id suffix
+    deterministically.
+    """
+    result: dict[str, str] = {}
+    used: set[str] = set()
+    for item_id, name in items:
+        identifier = str(item_id)
+        base = slugify(str(name or identifier), fallback=fallback, max_length=max_length)
+        candidate = base
+        suffix_index = 1
+        while candidate in used:
+            short = identifier[:8] or str(suffix_index)
+            suffix = f"-{short}" if suffix_index == 1 else f"-{short}-{suffix_index}"
+            candidate = f"{base[: max(1, max_length - len(suffix))]}{suffix}"
+            suffix_index += 1
+        used.add(candidate)
+        result[identifier] = candidate
+    return result

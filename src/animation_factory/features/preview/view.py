@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING
 
 import flet as ft
 
-from ...core import processing_service
+from ...core import processing_service, quality_service
 from ...core.models import Animation, Character, normalize_hex_color
 from ...core.project_manager import ProjectError
+from ...core.quality_service import QualityState
 from ...processing.errors import ProcessingCancelled, ProcessingError
 from ...ui.components.primitives import (
     badge,
@@ -101,6 +102,9 @@ class AnimationStudioView:
         )
         self._source_badge = badge(
             "Loading…", color=COLORS.text_muted, bgcolor=COLORS.surface_alt
+        )
+        self._approval_badge = badge(
+            "Quality not reviewed", color=COLORS.text_muted, bgcolor=COLORS.surface_alt
         )
         self._timeline_host = ft.Container(
             height=118, content=self._placeholder("Timeline appears once frames load.")
@@ -353,6 +357,7 @@ class AnimationStudioView:
             self.prefs = self.app.get_preview_preferences(character.id, animation.id)
         except ProjectError:
             self.prefs = PreviewPreferences(fps=animation.fps, loop=animation.loop)
+        self._update_approval_badge(character, animation)
         self._build_controls()
         preview_card = card(
             ft.Column(
@@ -360,7 +365,11 @@ class AnimationStudioView:
                     card_header(
                         "Preview",
                         "Final export-equivalent frames · zoom and guides are preview-only.",
-                        trailing=self._source_badge,
+                    ),
+                    ft.Row(
+                        controls=[self._approval_badge, self._source_badge],
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     self._preview_host,
                     self._warning_text,
@@ -587,6 +596,26 @@ class AnimationStudioView:
         )
 
     # ------------------------------------------------------------ selection UI
+
+    def _update_approval_badge(
+        self, character: Character, animation: Animation
+    ) -> None:
+        try:
+            state = quality_service.animation_quality_state(
+                self.project, character.id, animation.id
+            )
+        except ProjectError:
+            state = QualityState.UNREVIEWED
+        colors = {
+            QualityState.UNREVIEWED: (COLORS.text_muted, COLORS.surface_alt),
+            QualityState.STALE: (COLORS.warning, COLORS.warning_soft),
+            QualityState.ERRORS: (COLORS.error, COLORS.error_soft),
+            QualityState.APPROVED: (COLORS.success, COLORS.success_soft),
+            QualityState.WARNINGS: (COLORS.warning, COLORS.warning_soft),
+            QualityState.CLEAN: (COLORS.info, COLORS.info_soft),
+        }
+        color, bgcolor = colors[state]
+        self._set_badge(self._approval_badge, state.label, color, bgcolor)
 
     def _go_characters(self, _event: object = None) -> None:
         self.app.navigate("characters")

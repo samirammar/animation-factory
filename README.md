@@ -8,7 +8,7 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ## Status
 
-**Milestones 1–4 are implemented.**
+**Milestones 1–6 are implemented.**
 
 ### Milestone 1 — Foundation
 
@@ -128,9 +128,94 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
     by Duplicate Animation; Restore Original Image discards image edits for
     selected frames.
 
-Sections not yet built (Sprite Sheet Generator, Godot Export) show clearly
-labelled planned status views. See [`docs/task-breakdown.md`](docs/task-breakdown.md)
-for the remaining milestones.
+### Milestone 5 — Quality Control
+
+- **Dedicated Quality Control section** with character/animation selectors,
+  automated checks, issue report, manual approval, and threshold editing.
+- **Automated potential-issue checks** (guidance only; never presented as a
+  quality guarantee):
+  - missing frames, unreadable manifests, missing extracted/edited files;
+  - empty and near-empty frames (visible pixel ratio);
+  - exact duplicate frames (pixel hash) and near duplicates (64-bit perceptual
+    dHash + Hamming distance);
+  - incorrect output dimensions;
+  - content touching canvas edges (bottom edge intelligently ignored when
+    bottom/foot-contact alignment intentionally anchors content there);
+  - unexpectedly transparent interior of the content bounding box;
+  - bounding-box center X / foot-line drift from the animation median;
+  - large content scale differences vs median height/area;
+  - unusual bounding-box width/aspect variations;
+  - potential animation discontinuities via frame-to-frame visual difference
+    outliers (leave-one-out median baseline).
+- **Project-level configurable thresholds** stored in `project.json`
+  (`quality_thresholds`), editable from a Thresholds dialog with validation and
+  defaults reset.
+- **Persistent reports**: each animation stores `quality_report` in project
+  metadata with generated timestamp, thresholds snapshot, fingerprint, issues
+  (severity/check/frame context/message/measured value/threshold), and approval
+  state/note/timestamp.
+- **Staleness tracking**: reports become outdated when frames, edits, order,
+  processing settings, source files, or thresholds change, shown as a warning
+  banner; re-running checks creates a fresh report and clears outdated results.
+- **Manual approval**: checkbox + optional note persisted with timestamp.
+  Error-level issues block approval; warning-level potential issues may be
+  approved with a note after human review.
+- **UI**: severity summary badges, sorted issue cards with check explanation,
+  measured/threshold values and **Inspect frame** jump into Animation Studio at
+  the exact frame; manual approval card; inline progress + cancellation while
+  checks run off the UI thread; Dashboard shows quality approval/outdated
+  counts; Animation Studio shows the current quality badge (approved, warnings,
+  errors, outdated, unreviewed, clean).
+
+### Milestone 6 — Sprite Sheet Generator & Godot 4 Export
+
+- **Sprite sheet builder** (`processing/sprite_builder.py`): deterministic
+  horizontal, vertical, and grid layouts (bounded columns), configurable X/Y
+  spacing and margins, transparent background, and optional power-of-two
+  output with content anchored top-left. Frames are pasted pixel-exact at
+  integer rectangle coordinates without resampling; unsafe sizes are rejected
+  and sheets over 8192px trigger a warning.
+- **Sprite sheet service** (`core/sprite_service.py`): builds one sheet per
+  animation from the final processed frames and atomically writes
+  `spritesheets/<character>/<animation>.png` plus a detailed `.json` metadata
+  file (character/animation ids and names, frame count, FPS, loop, playback
+  direction, frame dimensions and order, pivot coordinates, sheet dimensions,
+  layout settings, and per-frame rectangles). Settings persist per animation in
+  `Animation.sheet_config`; regeneration never touches source frames.
+- **Sprite Sheet Generator UI**: character/animation selectors, all layout and
+  spacing/margin/power-of-two controls, live scaled checkerboard preview with
+  frame outlines, dimension/oversize readout, output paths, progress +
+  cancellation, and a persisted `sprite_sheet` background job.
+- **Godot 4 exporter** (`core/godot_export_service.py`,
+  `features/godot_export/exporter.py`): supports Method A (individual
+  `animations/<animation>/frame_####.png`), Method B (one sheet PNG + metadata
+  JSON per animation under `spritesheets/`), and both methods.
+  - Generates real Godot 4 `SpriteFrames` `.tres` resources (`format=3`,
+    correct `load_steps`, `ExtResource` Texture2D references, `AtlasTexture`
+    sub-resources with `Rect2` regions for sheet mode, exact animation names,
+    frame order, FPS speed, and loop flags).
+  - Generates a `@tool extends EditorScript` helper
+    (`tools/setup_animations.gd`) that adds `AnimatedSprite2D` nodes with the
+    generated resources and saves the scene via `EditorInterface.save_scene()`,
+    plus a README with import steps and full export `metadata.json`.
+  - Writes to a staging folder, runs structural validation (and optional real
+    Godot headless loading), then swaps into `exports/godot/` atomically.
+    Failures and cancellation remove staging and leave any previous export
+    intact; re-export replaces stale files deterministically and appends an
+    `ExportRecord` to `project.export_history`.
+  - Export history, defaults, and jobs persist in `project.json`; the
+    Dashboard's recent exports and processing status cards update from them.
+- **Godot Export UI**: character/animation selection with frame counts and
+  quality badges, export method selector, planned output preview, optional
+  Godot headless validation checkbox (enabled when `godot` is on `PATH`),
+  explicit override confirmation when any selected animation is not manually
+  approved (warning/error counts shown), background export with progress and
+  cancellation, result card with structural and Godot validation summary,
+  output path, SpriteFrames resources and file list, and an Open Export Folder
+  action.
+
+Milestone 7 (finalization: end-to-end integration/performance/packaging work)
+remains. See [`docs/task-breakdown.md`](docs/task-breakdown.md) for details.
 
 ## Requirements
 
@@ -138,6 +223,9 @@ for the remaining milestones.
   through the `flet[desktop]` dependency on first run).
 - Python 3.12+ (uv installs the pinned interpreter from `.python-version`).
 - `uv` installed and on `PATH`.
+- Optional: a Godot 4 binary named `godot` on `PATH` to run real headless
+  resource-load validation during export. Without it, exports still run full
+  structural validation and the UI clearly reports Godot validation as skipped.
 
 No Conda or Docker required. No network access is required at runtime after the
 initial dependency install and Flet desktop client cache.
@@ -198,8 +286,25 @@ and only needed when AI background removal is selected.
     more frames, and duplicate, delete, replace, rotate, flip, crop, offset, or
     override pivots with undo/redo. Edits persist and are picked up by the
     Studio (live preview badge until stages are re-run).
-
-Quality checks, sprite sheets, and Godot export arrive in Milestones 5–6.
+11. Open **Quality Control**, choose an animation, and click **Run Checks**.
+    Review potential issues with frame context, adjust **Thresholds** if needed,
+    then approve manually with an optional note (errors must be resolved first;
+    warnings may be accepted with a note). The Dashboard and Animation Studio
+    display the approval/outdated state.
+12. Open **Sprite Sheet Generator**, choose an animation, adjust layout,
+    spacing, margins, and power-of-two padding, inspect the live preview and
+    warnings, then **Generate Sheet**. Files are written to
+    `spritesheets/<character>/<animation>.png` and `.json`; regeneration works
+    without touching sources.
+13. Open **Godot Export**, select characters/animations, choose Method A
+    (individual frames), Method B (sprite sheets), or both, review the output
+    preview, and click **Export to Godot**. Unapproved animations require an
+    explicit override confirmation. Export runs off the UI thread with progress
+    and cancellation; validation results and output paths appear in the result
+    card, and the Dashboard recent-exports/history updates.
+14. To use the export in Godot 4: copy the contents of `exports/godot/` into
+    your project root, open the project once so Godot imports the PNGs, then
+    run `tools/setup_animations.gd` from the Script editor on your target scene.
 
 ## Data layout
 
@@ -237,8 +342,8 @@ Each project lives in its own folder, default parent `~/AnimationFactoryProjects
 │       │   └── pivot_alignment/
 │       └── edited/blobs/  # immutable edited-frame PNGs (content-addressed)
 ├── approved/         # approved frames
-├── spritesheets/     # generated sprite sheets + metadata
-├── exports/          # Godot export output
+├── spritesheets/     # spritesheets/<character>/<animation>.png + .json
+├── exports/          # exports/godot/ staged-and-swapped Godot export package
 └── logs/             # processing logs
 ```
 
@@ -259,6 +364,9 @@ src/animation_factory/
 │   ├── import_service.py    # staging, extraction plans, accept + manifest
 │   ├── processing_service.py# stages, fingerprints, preview, batch, jobs
 │   ├── frame_editor_service.py # frame metadata, ops, immutable blobs, undo
+│   ├── quality_service.py   # reports, fingerprints, approval, staleness
+│   ├── sprite_service.py    # per-animation sheet build, metadata, atomic save
+│   ├── godot_export_service.py # Godot export plan, staging, validation, history
 │   └── events.py            # synchronous event bus
 ├── processing/              # headless image processing (no Flet imports)
 │   ├── image_loader.py      # format validation, RGBA loading, natural sort
@@ -268,6 +376,10 @@ src/animation_factory/
 │   ├── normalization.py     # shared-scale canvas normalization
 │   ├── alignment.py         # pivot, foot-contact, offsets, clipping
 │   ├── frame_ops.py         # pure rotate/flip/crop/replace pixel operations
+│   ├── quality.py           # deterministic quality checks (pure image logic)
+│   ├── sprite_builder.py    # deterministic sheet layout + pixel-exact packing
+│   ├── godot_resources.py   # SpriteFrames .tres, EditorScript, README generators
+│   ├── godot_validation.py  # structural checks + optional headless Godot loading
 │   └── errors.py            # processing error/cancellation types
 ├── features/
 │   ├── dashboard/           # dashboard view and cards
@@ -276,6 +388,9 @@ src/animation_factory/
 │   ├── processing/          # per-animation and batch processing dialogs
 │   ├── preview/             # Animation Studio view, controller, preferences
 │   ├── frame_editor/        # Frame Editor workspace + inspector
+│   ├── quality_control/     # QC report view + thresholds dialog
+│   ├── sprite_sheets/       # Sprite Sheet Generator view + live preview
+│   ├── godot_export/        # Godot export view, exporter API, validation API
 │   ├── projects/            # project dialogs (new, duplicate, confirm)
 │   └── settings/            # application settings view
 ├── ui/
@@ -305,7 +420,11 @@ recovery, event dispatch, character/animation/reference-image operations, image
 format loading and natural sorting, grid/component/manual frame detection,
 frame planning (empty/duplicate/trim flags), cancellation, PNG writing,
 manifest persistence, rollback on save failure, appending imports, and frame
-copying when duplicating animations.
+copying when duplicating animations. Milestone 6 tests cover sheet layout
+arithmetic/pixel exactness, metadata, atomic staging/cleanup, re-export
+idempotency, `.tres` structure, validation failures, export history, and a
+real Godot headless load test (skipped with an explicit reason when `godot` is
+not on `PATH`).
 
 ## Milestones
 
@@ -313,8 +432,8 @@ copying when duplicating animations.
 | --- | --- | --- |
 | 1 | Foundation: uv, Flet shell, navigation, project persistence | Implemented |
 | 2 | Image import, character/animation workspaces, frame detection + extraction | Implemented |
-| 3 | Background removal, normalization, pivot alignment, batch pipeline | Planned |
-| 4 | Animation Studio preview + Frame Editor | Planned |
-| 5 | Quality Control checks + reports | Planned |
-| 6 | Sprite Sheet Generator + Godot 4 export | Planned |
+| 3 | Background removal, normalization, pivot alignment, batch pipeline | Implemented |
+| 4 | Animation Studio preview + Frame Editor | Implemented |
+| 5 | Quality Control checks + reports | Implemented |
+| 6 | Sprite Sheet Generator + Godot 4 export | Implemented |
 | 7 | Integration tests, performance, docs, Fedora packaging | Planned |

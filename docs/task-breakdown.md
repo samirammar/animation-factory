@@ -1,13 +1,14 @@
 # Animation Factory — Milestone 2–7 Task Breakdown
 
-Milestones 1–4 are complete: foundation (uv project, Flet shell with all seven
-navigation sections, project persistence, recovery, settings, event bus),
-character/animation workspaces with reference images, sprite-sheet and
-individual-image import, grid/component/manual frame detection, lossless frame
-extraction with preview, optional background removal, shared-scale canvas
-normalization, pivot/foot-contact alignment, independently rerunnable pipeline
-stages, before/after preview, batch processing, real-time Animation Studio
-playback, and non-destructive Frame Editor with undo/redo.
+Milestones 1–5 are complete: foundation (uv project, Flet shell with navigation,
+project persistence, recovery, settings, event bus), character/animation
+workspaces with reference images, sprite-sheet and individual-image import,
+grid/component/manual frame detection, lossless frame extraction with preview,
+optional background removal, shared-scale canvas normalization, pivot/
+foot-contact alignment, independently rerunnable pipeline stages, before/after
+preview, batch processing, real-time Animation Studio playback, non-destructive
+Frame Editor with undo/redo, and automated Quality Control with reports and
+manual approval.
 
 This document breaks the remaining work in `docs/plan.md` into independently
 testable milestones with explicit dependencies and acceptance criteria. No
@@ -280,52 +281,58 @@ management with non-destructive edits and undo/redo.
 
 ## Milestone 5 — Quality Control
 
+**Status: Implemented.** Verified by pure-check unit tests, service/persistence
+tests, and desktop UI probes (run checks, warnings, approval, outdated report,
+threshold editing, Dashboard/Studio badges).
+
 **Goal**: Automated checks flag potential animation problems with a report and
 manual approval workflow. Wording must present them as potential issues, never
 guarantees.
 
 **Prerequisites**: Milestone 4 complete (frame metadata + preview).
 
-### M5-1 Quality checks engine (`features/quality_control/checks.py` + models)
-- **Deps**: M4-1.
-- **Deliverables**:
-  - `QualityIssue` model: id, animation_id, frame_index (optional), check name,
-    severity (`info` / `warning` / `error`), message, measured value, threshold.
-  - Checks:
-    1. missing frame files / gaps in frame order,
-    2. empty or near-empty frames (opaque pixel ratio below threshold),
-    3. duplicate frames (pixel hash + perceptual hash for near-duplicates),
-    4. incorrect dimensions (canvas size mismatch),
-    5. unexpected transparency (content touching canvas edges / unexpectedly
-       transparent interior ratio),
-    6. character position inconsistencies (bbox center / foot-line drift from
-       animation median beyond threshold),
-    7. large scale differences (bbox height/area ratio between frames),
-    8. unusual bounding-box variations,
-    9. potential animation discontinuities (frame-to-frame pixel diff / motion
-       magnitude outliers).
-  - Configurable thresholds (project-level defaults, per-animation override
-    later); checks are deterministic and independent of UI.
-  - Persist report per animation in project metadata or adjacent JSON; mark
-    approved status + approver note + timestamp.
-  - Tests with synthetic good/bad frame sets to trigger each check and a clean
-    set producing no warnings; threshold boundary tests.
-- **Acceptance criteria**: every check has a test proving it flags the intended
-  fixture and stays quiet on a clean fixture; report persists.
+**Delivered modules**
+- `processing/quality.py`: pure deterministic checks:
+  missing frame placeholders / no frames; empty & near-empty frames; exact +
+  64-bit perceptual near-duplicate frames; incorrect dimensions; edge-touch
+  clipping/transparency (bottom edge ignorable for foot/bottom-aligned
+  animations); interior transparency ratio; bounding-box center/foot-line drift;
+  scale height/area differences; bbox width/aspect variation; and animation
+  discontinuity outliers (leave-one-out median baseline). Exports
+  `CHECK_INFO` labels/explanations and progress/cancel support.
+- `core/models.py`: `QualityThresholds`, `QualityIssue`, `QualitySeverity`,
+  `QualityReport`; `Project.quality_thresholds`; `Animation.quality_report`.
+- `core/quality_service.py`: resolution of final frames via
+  `processing_service.load_final_frames` with graceful missing-file and
+  processing-error reports; threshold conversion; SHA-256 report fingerprint
+  covering frame order/meta, extracted manifest, per-frame source presence/size,
+  processing config, and thresholds; report persistence; manual
+  approve/revoke with note/timestamp; stale report detection; quality state
+  (`unreviewed`/`stale`/`errors`/`approved`/`warnings`/`clean`) and project
+  summary.
+- `features/quality_control/view.py`: dedicated Quality Control navigation
+  section with selectors, run/re-run checks off the UI thread (progress +
+  cancel), severity summary, sorted issue cards (check explanation, measured
+  value, threshold, frame context, "Inspect frame" jump into Animation Studio),
+  stale banner, manual approval card, and threshold dialog.
+- `features/quality_control/dialog.py`: project threshold editor with defaults,
+  validation, atomic save, and automatic report-outdating.
+- Dashboard project facts show quality approved / outdated counts; Animation
+  Studio shows the current quality badge.
+- Tests: `tests/unit/test_quality_checks.py`,
+  `tests/unit/test_quality_service.py`.
 
-### M5-2 Quality report UI (`features/quality_control/view.py`)
-- **Deps**: M5-1.
-- **Deliverables**:
-  - Report screen for selected animation: summary counts by severity, list of
-    issues, thumbnail jump-to-frame, measured values, explanation of the check,
-    "potential issue — review manually" wording.
-  - Manual approval toggle with optional note; re-run checks button; shows
-    approved state in dashboard/preview.
-  - Add navigation entry or integrate into Animation Studio/Frame Editor per
-    plan navigation (Quality Control section can be added to navigation registry
-    with its own section if desired, or a tab within studio).
-- **Acceptance criteria**: warnings display with frame context; manual approval
-  persists; quality report updates when frames change.
+**Deviations from the original M5 outline**
+- The checks engine lives in `processing/quality.py` (pure/headless) with core
+  orchestration in `core/quality_service.py`; models live in `core/models.py`.
+- Thresholds are project-level only (no per-animation override UI yet).
+- Quality Control is its own sidebar section (8th section) rather than a tab.
+- Issues with a frame index offer an **Inspect frame** action that jumps into
+  Animation Studio with that animation and frame selected; issue cards do not
+  embed separate thumbnail images.
+- Because the M3 alignment stage intentionally anchors each frame to its pivot,
+  position drift is typically near-zero for aligned animations; the check still
+  detects drift introduced by offsets/alternative pivots or modified frames.
 
 ---
 

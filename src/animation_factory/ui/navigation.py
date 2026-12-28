@@ -57,13 +57,22 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         available=True,
     ),
     NavSection(
+        id="quality_control",
+        label="Quality Control",
+        icon=ft.Icons.FACT_CHECK_OUTLINED,
+        selected_icon=ft.Icons.FACT_CHECK,
+        description="Automated checks, reports, and manual approval.",
+        milestone="Milestone 5",
+        available=True,
+    ),
+    NavSection(
         id="spritesheets",
         label="Sprite Sheet Generator",
         icon=ft.Icons.GRID_ON_OUTLINED,
         selected_icon=ft.Icons.GRID_ON,
         description="Build one optimized sprite sheet per animation.",
         milestone="Milestone 6",
-        available=False,
+        available=True,
         capabilities=(
             "Horizontal, vertical, and grid layouts with column limits",
             "Configurable spacing, margins, and transparent background",
@@ -78,7 +87,7 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         selected_icon=ft.Icons.ROCKET_LAUNCH,
         description="Export frames or sprite sheets with Godot 4 resources.",
         milestone="Milestone 6",
-        available=False,
+        available=True,
         capabilities=(
             "Export method A: one PNG per frame in per-animation folders",
             "Export method B: one sprite sheet PNG per animation",

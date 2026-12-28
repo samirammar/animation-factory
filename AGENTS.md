@@ -43,6 +43,15 @@ uv run python -m animation_factory
   (reorder/delete/duplicate/replace/rotate/flip/crop/offset/pivot override).
   Edited images are immutable content-addressed blobs under
   `working/.../edited/blobs/`; never overwrite a blob or an extracted frame.
+- `processing/quality.py` — pure deterministic quality checks on final frames
+  (missing frames, empty/near-empty, duplicates/perceptual near-duplicates,
+  dimensions, edge/interior transparency, position drift, scale/bbox variation,
+  discontinuity outliers). No Flet/core imports.
+- `core/quality_service.py` — resolves final frames for checks, fingerprints
+  animation state + thresholds for report staleness, persists reports and manual
+  approval in project metadata. Error-level issues block approval; warning-level
+  issues may be approved with a note. Wording must always describe potential
+  issues for manual review, never guaranteed defects or guarantees of quality.
 - `features/preview/controller.py` — pure clock-injected playback logic; keep
   it free of Flet/timer imports so drift/loop/direction behavior stays unit
   testable.
@@ -89,6 +98,16 @@ uv run python -m animation_factory
   `Animation.frame_meta` (`FrameMeta`). `ProjectManager.open_project` migrates
   v1 projects (backfilling meta from the extracted manifest when available) and
   persists v2. Never let `frame_meta` contain ids missing from `frames`.
+- Quality data is additive in schema v2: `Project.quality_thresholds` stores
+  project-level defaults and `Animation.quality_report` stores the latest
+  fingerprint-bound report + approval. Any change to frames, frame metadata,
+  processing settings, source files, or thresholds must change the report
+  fingerprint so stale reports never count as approved.
+- Milestone 6 fields are also additive in schema v2: `Animation.sheet_config`
+  stores per-animation sprite sheet layout settings and
+  `Project.godot_export_method` stores the last/default Godot export method.
+  Export history stays in `Project.export_history`; generated files live under
+  `spritesheets/` and `exports/godot/`.
 - Application-level settings (recents, last project, default projects folder)
   live only in `settings.json` under the app data dir — never inside a project.
 

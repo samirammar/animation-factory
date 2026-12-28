@@ -110,7 +110,12 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
     overlay, and frame counter;
   - deterministic time-based `PreviewController` (no drift, non-overlapping
     timer updates) with per-animation preferences preserved for the session;
-  - character/animation selectors for previewing animations independently.
+  - character/animation selectors for previewing animations independently;
+  - **Export Video** button that saves the final frames as a review video:
+    MP4 (OpenCV `mp4v`) or animated GIF, configurable FPS, repeat cycles,
+    checkerboard or solid background colour, saved-frame playback direction
+    and loop semantics, progress with cancellation, and a destination chosen
+    in the save dialog.
 - **Frame Editor**:
   - thumbnail grid with single selection, per-frame checkboxes for multi-select
     batch operations, Select All/Clear;
@@ -324,7 +329,9 @@ and only needed when AI background removal is selected.
    animations of the character with their saved profiles.
 9. Open **Animation Studio** to preview the processed animation: step frames,
    play/pause/stop, adjust preview FPS/speed/loop, pick checkerboard or solid
-   background, zoom, toggle the grid, and click timeline frames. Preview
+   background, zoom, toggle the grid, and click timeline frames. **Export
+   Video** saves an MP4 or animated GIF of the final frames for review (choose
+   format, FPS, repeat cycles, and background in the dialog). Preview
    preferences persist per animation for the session.
 10. Open **Frame Editor** to reorder (drag or arrow fallback), select one or
     more frames, and duplicate, delete, replace, rotate, flip, crop, offset, or
@@ -421,6 +428,8 @@ src/animation_factory/
 │   ├── quality_service.py   # reports, fingerprints, approval, staleness
 │   ├── sprite_service.py    # per-animation sheet build, metadata, atomic save
 │   ├── godot_export_service.py # Godot export plan, staging, validation, history
+│   ├── video_export_service.py # final frames -> MP4/GIF review video export
+│   ├── playback.py          # shared forward/reverse/ping-pong frame sequence
 │   └── events.py            # synchronous event bus
 ├── processing/              # headless image processing (no Flet imports)
 │   ├── image_loader.py      # format validation, RGBA loading, natural sort
@@ -434,13 +443,14 @@ src/animation_factory/
 │   ├── sprite_builder.py    # deterministic sheet layout + pixel-exact packing
 │   ├── godot_resources.py   # SpriteFrames .tres, EditorScript, README generators
 │   ├── godot_validation.py  # structural checks + optional headless Godot loading
+│   ├── video.py             # MP4/GIF encoding over checkerboard/solid canvas
 │   └── errors.py            # processing error/cancellation types
 ├── features/
 │   ├── dashboard/           # dashboard view and cards
 │   ├── characters/          # character workspace + dialogs
 │   ├── frame_import/        # import wizard (sheet + individual images)
 │   ├── processing/          # per-animation and batch processing dialogs
-│   ├── preview/             # Animation Studio view, controller, preferences
+│   ├── preview/             # Animation Studio view, controller, preferences, video export dialog
 │   ├── frame_editor/        # Frame Editor workspace + inspector
 │   ├── quality_control/     # QC report view + thresholds dialog
 │   ├── sprite_sheets/       # Sprite Sheet Generator view + live preview

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 from ...core.models import PlaybackDirection
+from ...core.playback import playback_sequence
 
 
 class PreviewController:
@@ -85,20 +86,9 @@ class PreviewController:
     # --------------------------------------------------------------- sequence
 
     def _build_sequence(self) -> list[int]:
-        count = self._frame_count
-        if count <= 0:
-            return []
-        if self._direction is PlaybackDirection.FORWARD:
-            return list(range(count))
-        if self._direction is PlaybackDirection.REVERSE:
-            return list(range(count - 1, -1, -1))
-        if count == 1:
-            return [0]
-        if self._loop:
-            # 0,1,..,n-1,n-2,..,1 (endpoints are not repeated inside a cycle)
-            return list(range(count)) + list(range(count - 2, 0, -1))
-        # A single forth-and-back pass ending on frame 0.
-        return list(range(count)) + list(range(count - 2, -1, -1))
+        return playback_sequence(
+            self._frame_count, direction=self._direction, loop=self._loop
+        )
 
     def _rebuild_sequence(self) -> None:
         self._sequence = self._build_sequence()

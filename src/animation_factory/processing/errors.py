@@ -49,3 +49,7 @@ class SpriteSheetError(ProcessingError):
 
 class ExportError(ProcessingError):
     """A Godot export could not be written or failed validation."""
+
+
+class VideoExportError(ProcessingError):
+    """An animation video could not be encoded."""

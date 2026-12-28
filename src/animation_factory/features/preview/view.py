@@ -32,6 +32,7 @@ from ...ui.components.thumbnails import render_studio_frame, render_thumbnail
 from ...ui.theme import COLORS
 from .controller import PreviewController
 from .state import PreviewPreferences
+from .video_dialog import VideoExportDialog
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
@@ -359,6 +360,15 @@ class AnimationStudioView:
             self.prefs = PreviewPreferences(fps=animation.fps, loop=animation.loop)
         self._update_approval_badge(character, animation)
         self._build_controls()
+        self.export_video_button = secondary_button(
+            "Export Video",
+            icon=ft.Icons.MOVIE_OUTLINED,
+            on_click=self._on_export_video,
+            tooltip="Save the final animation as an MP4 or GIF video for review",
+        )
+        header.controls.append(
+            ft.Row(controls=[self.export_video_button], spacing=8, tight=True)
+        )
         preview_card = card(
             ft.Column(
                 controls=[
@@ -619,6 +629,26 @@ class AnimationStudioView:
 
     def _go_characters(self, _event: object = None) -> None:
         self.app.navigate("characters")
+
+    def _on_export_video(self, _event: object = None) -> None:
+        if self._disposed or self.character is None or self.animation is None:
+            return
+        prefs = self.prefs
+        try:
+            dialog = VideoExportDialog(
+                self.app,
+                self.character.id,
+                self.animation.id,
+                default_fps=prefs.fps if prefs is not None else self.animation.fps,
+                background=prefs.background if prefs is not None else "checker",
+                background_color=(
+                    prefs.background_color if prefs is not None else "#1B2430"
+                ),
+            )
+        except ProjectError as exc:
+            self.app.show_snack(str(exc), kind="error")
+            return
+        dialog.open()
 
     def _on_character_select(self, event: ft.Event[ft.Dropdown]) -> None:
         value = event.control.value

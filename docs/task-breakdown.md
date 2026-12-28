@@ -241,12 +241,24 @@ management with non-destructive edits and undo/redo.
 - `features/preview/controller.py` + `state.py`: pure clock-injected
   `PreviewController` (forward/reverse/ping-pong, loop/non-loop finish, step,
   pause/resume, configure preserving frame, setup) and session preferences.
+- `core/playback.py`: shared forward/reverse/ping-pong sequence builder used by
+  both the Studio controller and video export.
+- `processing/video.py`: deterministic MP4 (OpenCV `mp4v`) and animated GIF
+  encoding of ordered RGBA frames composited on a checkerboard or solid
+  background, with progress reporting and cancellation.
+- `core/video_export_service.py`: final-frame resolution through
+  `processing_service.load_final_frames`, option validation, saved direction
+  and loop semantics, repeat cycles, suggested filenames, and atomic video
+  file writes.
 - `features/preview/view.py`: Animation Studio — character/animation selectors,
   final-frame loading (fresh stage outputs, otherwise in-memory live preview),
   Play/Pause/Stop/Prev/Next, timeline thumbnails with highlight, FPS slider,
   speed dropdown, loop toggle, checkerboard/solid background, zoom, grid
   overlay, frame counter, per-animation preference persistence, async loads,
   and playback timer cancellation via view `dispose()`.
+- `features/preview/video_dialog.py`: **Export Video** dialog (MP4/GIF, FPS,
+  repeat cycles, checkerboard/solid background, inline validation, save dialog,
+  background encoding with progress and cancel-to-cleanup).
 - `features/frame_editor/view.py`: thumbnail grid with selection checkboxes and
   click-to-select, Flet drag-and-drop reorder (`Draggable`/`DragTarget`) plus
   arrow-button fallback, inspector for batch operations, undo/redo buttons with
@@ -260,7 +272,8 @@ management with non-destructive edits and undo/redo.
   offsets/overrides (including editor-only frames).
 - Tests: `tests/unit/test_frame_ops.py`,
   `tests/unit/test_preview_controller.py`,
-  `tests/unit/test_frame_editor_service.py`.
+  `tests/unit/test_frame_editor_service.py`,
+  `tests/unit/test_video_export.py`.
 
 **Deviations from the original M4 outline**
 - Rich frame data is normalized as ordered `Animation.frames` plus

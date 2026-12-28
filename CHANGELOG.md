@@ -22,7 +22,9 @@ First production release. Completes Milestones 1–7 in `docs/plan.md` and
   per-frame offsets, fresh/stale stage fingerprints, batch processing, and
   background jobs with progress and cancellation.
 - **Animation Studio & Frame Editor**: real-time playback/preview controls,
-  checkerboard/background/zoom/grid options; non-destructive frame reorder,
+  checkerboard/background/zoom/grid options; MP4/GIF **Export Video** of the
+  final frames for review (FPS, repeat cycles, checkerboard or solid
+  background, progress and cancellation); non-destructive frame reorder,
   duplicate, delete, replace, rotate, flip, crop, offset/pivot overrides with
   undo/redo and content-addressed edit blobs.
 - **Quality Control**: deterministic potential-issue checks, configurable

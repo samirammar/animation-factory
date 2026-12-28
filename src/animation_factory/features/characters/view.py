@@ -427,7 +427,9 @@ def _animations_card(app: "FactoryApp", character: Character) -> ft.Control:
             primary_button(
                 "Import Frames",
                 icon=ft.Icons.FILE_UPLOAD_OUTLINED,
-                on_click=partial(app.request_import_frames, character.id),
+                # Bind all optional parameters: Flet passes an Event to any
+                # callback whose signature still has one unbound parameter.
+                on_click=partial(app.request_import_frames, character.id, None),
             ),
         ]
     )

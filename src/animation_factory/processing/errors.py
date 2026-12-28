@@ -21,3 +21,19 @@ class FrameDetectionError(ProcessingError):
 
 class ExtractionError(ProcessingError):
     """Frames could not be planned or written."""
+
+
+class BackgroundRemovalError(ProcessingError):
+    """Background removal failed or its settings are invalid."""
+
+
+class NormalizationError(ProcessingError):
+    """A frame could not be normalized onto the target canvas."""
+
+
+class AlignmentError(ProcessingError):
+    """A frame could not be aligned to the pivot configuration."""
+
+
+class PipelineError(ProcessingError):
+    """A processing stage could not read or write its frame data."""

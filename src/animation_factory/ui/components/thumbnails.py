@@ -48,3 +48,99 @@ def thumbnail_from_file(
             return render_thumbnail(image, size=size, checkerboard=checkerboard)
     except Exception:  # display boundary: unreadable previews fall back to an icon
         return None
+
+
+def _hex_to_rgba(value: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    cleaned = value.lstrip("#")
+    return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16), alpha)
+
+
+def _draw_dashed_rectangle(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    *,
+    color: tuple[int, int, int, int],
+    dash: int = 6,
+    width: int = 1,
+) -> None:
+    left, top, right, bottom = box
+    x = left
+    while x < right:
+        draw.line([(x, top), (min(x + dash, right), top)], fill=color, width=width)
+        draw.line([(x, bottom), (min(x + dash, right), bottom)], fill=color, width=width)
+        x += dash * 2
+    y = top
+    while y < bottom:
+        draw.line([(left, y), (left, min(y + dash, bottom))], fill=color, width=width)
+        draw.line([(right, y), (right, min(y + dash, bottom))], fill=color, width=width)
+        y += dash * 2
+
+
+def render_guided_preview(
+    image: Image.Image,
+    *,
+    size: int = 225,
+    show_guides: bool = True,
+    pivot_pixel: tuple[float, float] | None = None,
+    bbox: tuple[int, int, int, int] | None = None,
+    clipped: bool = False,
+    empty: bool = False,
+) -> bytes:
+    """Render a frame on a checkerboard with optional canvas, bbox, and pivot guides."""
+    rgba = image.convert("RGBA")
+    if rgba.width < 1 or rgba.height < 1:
+        return b""
+    margin = 14
+    available = max(1, size - margin * 2)
+    factor = min(available / rgba.width, available / rgba.height)
+    scaled_w = max(1, round(rgba.width * factor))
+    scaled_h = max(1, round(rgba.height * factor))
+    scaled = rgba.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGBA", (size, size), _hex_to_rgba("#0D131B"))
+    left = (size - scaled_w) // 2
+    top = (size - scaled_h) // 2
+
+    board = Image.new("RGBA", (scaled_w, scaled_h), _CHECKER_DARK)
+    board_draw = ImageDraw.Draw(board)
+    cell = max(6, size // 20)
+    for y in range(0, scaled_h, cell):
+        for x in range(0, scaled_w, cell):
+            if ((x // cell) + (y // cell)) % 2 == 0:
+                board_draw.rectangle(
+                    [x, y, x + cell - 1, y + cell - 1], fill=_CHECKER_LIGHT
+                )
+    board.alpha_composite(scaled)
+    canvas.alpha_composite(board, dest=(left, top))
+
+    draw = ImageDraw.Draw(canvas)
+    canvas_box = (left, top, left + scaled_w - 1, top + scaled_h - 1)
+    draw.rectangle(canvas_box, outline=_hex_to_rgba("#4C8DFF"), width=1)
+
+    def to_preview(x: float, y: float) -> tuple[int, int]:
+        return (round(left + x * factor), round(top + y * factor))
+
+    if show_guides and not empty:
+        if bbox is not None:
+            bbox_box = (
+                *to_preview(bbox[0], bbox[1]),
+                *to_preview(bbox[2], bbox[3]),
+            )
+            if clipped:
+                _draw_dashed_rectangle(
+                    draw, bbox_box, color=_hex_to_rgba("#FBBF24"), width=2
+                )
+            else:
+                _draw_dashed_rectangle(
+                    draw, bbox_box, color=_hex_to_rgba("#34D399"), width=1
+                )
+        if pivot_pixel is not None:
+            px, py = to_preview(*pivot_pixel)
+            color = _hex_to_rgba("#F87171")
+            draw.line([(left, py), (left + scaled_w - 1, py)], fill=color, width=1)
+            draw.line([(px, top), (px, top + scaled_h - 1)], fill=color, width=1)
+            draw.ellipse([px - 3, py - 3, px + 3, py + 3], outline=color, width=2)
+
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    return buffer.getvalue()

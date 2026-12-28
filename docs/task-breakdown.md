@@ -1,10 +1,12 @@
 # Animation Factory — Milestone 2–7 Task Breakdown
 
-Milestones 1 and 2 are complete: foundation (uv project, Flet shell with all
+Milestones 1, 2, and 3 are complete: foundation (uv project, Flet shell with all
 seven navigation sections, project persistence, recovery, settings, event bus),
 character/animation workspaces with reference images, sprite-sheet and
 individual-image import, grid/component/manual frame detection, lossless frame
-extraction with preview, progress/cancellation, and unit tests.
+extraction with preview, optional background removal, shared-scale canvas
+normalization, pivot/foot-contact alignment, independently rerunnable pipeline
+stages, before/after preview, batch processing, and unit tests.
 
 This document breaks the remaining work in `docs/plan.md` into independently
 testable milestones with explicit dependencies and acceptance criteria. No
@@ -159,111 +161,52 @@ file being modified.
 
 ## Milestone 3 — Processing: Background Removal, Normalization, Alignment & Batch Pipeline
 
+**Status: Implemented.** Verified by unit tests and real desktop UI probes
+(Processing dialog and Batch Process dialog).
+
 **Goal**: The user can optionally remove backgrounds, normalize frame canvases,
 apply pivots/foot-contact alignment, and rerun individual stages with visual
 before/after comparison and undo.
 
 **Prerequisites**: Milestone 2 complete (extracted frames with manifests).
 
-### M3-1 Background removal (`processing/transparency.py`)
-- **Deps**: M2-4.
-- **Deliverables**:
-  - Strategies:
-    - `passthrough`: keep existing alpha (already-transparent PNGs).
-    - `color`: remove a user-selected background colour with tolerance
-      (Euclidean/Lab colour distance), soft-edge feathering option, and
-      alpha-preserving output for pixels that already have partial alpha.
-    - `rembg`: optional engine; lazily imported so the app works without the
-      `rembg` extra; clear actionable error dialog when unavailable. Model
-      selection/caching handled locally; no network calls from the app code.
-  - Colour picking helper: sample background colour from a chosen pixel of the
-    image (UI reports the sampled colour and allows manual hex override).
-  - Output: `working/.../background_removed/frame_####.png` + manifest; original
-    extract untouched.
-  - Preserve character outlines, thin weapons/accessories, and semi-transparent
-    pixels (tests with anti-aliased edge fixtures). Colour mode only makes
-    background pixels
-    transparent; never flatten semi-transparent foreground pixels into opaque.
-  - Tests: solid-colour removal accuracy, tolerance behavior, semi-transparent
-    alpha preserved, `rembg` unavailable path raises expected error, source
-    unchanged.
-- **Acceptance criteria**: before/after compare available; color mode is
-  deterministic across runs; disabled/off mode copies/links through with no
-  pixel change; tests pass with and without `rembg` installed.
+**Delivered modules**
+- `processing/background.py`: passthrough, border-connected color keying with
+  hex color + 0–100 tolerance (preserves enclosed matching regions, thin
+  outlines, and semi-transparent pixels), border color sampling, optional
+  `rembg` with graceful missing-extra error and alpha-min combination.
+- `processing/normalization.py`: fixed transparent canvas, shared uniform scale
+  for all frames, `fit` / `none` modes, optional upscaling, aspect preserved,
+  bicubic resampling only when scaling is required, empty frame handling.
+- `processing/alignment.py`: center, bottom center, bottom left, bottom right,
+  custom normalized pivot; foot-contact baseline; global and per-frame integer
+  offsets; clipping detection; empty frames preserved as transparent canvases.
+- `core/processing_service.py`: deterministic stage chain with SHA-256
+  fingerprints over frames + relevant settings; stage outputs and manifests
+  under `working/<character>/<animation>/stages/<stage>/`; independent stage
+  reruns; in-memory before/after preview; cancellation + monotonic progress;
+  batch runner with per-animation failure summary; job history helpers.
+- `features/processing/dialog.py`: per-animation Processing workspace (pipeline
+  stage cards with Up to date/Needs run, background/normalization/alignment
+  controls, per-frame offset editor, before/after checkerboard preview with
+  guides, Reset Processing, Run Stage / Run All Stages, progress + cancel,
+  inline errors/feedback, background-thread execution).
+- `features/processing/batch_dialog.py`: select animations with frames, run all
+  stages using each saved profile, progress + cancel, success/failure summary.
+- Tests: `tests/unit/test_background.py`,
+  `tests/unit/test_normalization_alignment.py`,
+  `tests/unit/test_processing_service.py`.
 
-### M3-2 Canvas normalization (`processing/normalization.py`)
-- **Deps**: M3-1 (or M2-4 when bg removal is skipped).
-- **Deliverables**:
-  - Target canvas width/height from character override or project defaults.
-  - Aspect-ratio-preserving fit (`contain`) with no non-uniform stretching;
-    transparent padding; optional `allow_upscale` flag (default off) and fit
-    mode.
-  - **Animation-level scale policy**: prefer a single shared scale factor for
-    all frames of an animation (derived from the largest required fit) to avoid
-    visible scale fluctuations; per-frame independent scaling is only an
-    explicit option for special cases.
-  - Output `working/.../normalized/frame_####.png` + manifest recording canvas
-    size, scale, and offsets.
-  - Tests: exact output dimensions; aspect ratio preserved; shared-scale policy
-    keeps relative character size constant; no upscaling when disabled.
-- **Acceptance criteria**: every normalized frame in an animation has identical
-  dimensions; no stretching; regenerating a single stage is idempotent.
-
-### M3-3 Alignment and pivot system (`processing/alignment.py`)
-- **Deps**: M3-2.
-- **Deliverables**:
-  - Bounding-box detection of opaque content (alpha threshold configurable).
-  - Alignment modes:
-    - bounding-box center,
-    - foot-contact (bottom-center based on bottom-most opaque rows, robust to
-      small stray pixels/masks via percentile or cluster threshold),
-    - configurable pivot modes: center, bottom center (recommended default for
-      platformers), bottom left, bottom right, custom normalized coordinates.
-  - Manual X/Y offsets per animation (default) and per frame override; offsets
-    applied without resampling where integer.
-  - Output `working/.../aligned/frame_####.png` + manifest with bbox, content
-    center/bottom, pivot pixel coordinates.
-  - Preview overlay helpers (pivot crosshair, bbox, guides, onion-skin option).
-  - Tests: known-offset fixtures align to the expected pixel; custom pivot
-    coordinates map correctly; bottom-center alignment equalizes foot lines;
-    no independent per-frame scaling.
-- **Acceptance criteria**: alignment guides and pivot overlays display in UI;
-  pivot coordinates reported in manifest match the canvas; alignment can be
-  re-run after changing pivot without re-normalizing.
-
-### M3-4 Reusable processing pipeline and background jobs (`processing/pipeline.py`, `core/jobs.py`)
-- **Deps**: M3-1, M3-2, M3-3.
-- **Deliverables**:
-  - `PipelineStage` protocol with `name`, `run(context) -> StageResult`;
-    stages: import/extract (M2), background removal, normalization, pivot
-    alignment, (M5 quality), (M6 sprite sheet, Godot export).
-  - `JobContext`: project reference, character/animation scope, progress
-    callback, cancellation event/token, logging to project `logs/`.
-  - Job persistence in `project.processing_jobs` (atomic save at transitions);
-    failures record error text and leave previous stage output intact.
-  - UI job runner using worker threads + `page.run_task` marshaling; progress
-    bars and Cancel; single-stage rerun controls per animation; "run from
-    stage" option.
-  - Tests: stage independence (run stage N after editing spec), cancellation at
-    boundaries, failure path records `failed`, interrupted jobs recovered on
-    reopen (already core behavior), rerun idempotency.
-- **Acceptance criteria**: each stage is independently runnable from UI and
-  tests; cancellation stops within a bounded time and no manifest is corrupted;
-  UI stays responsive while jobs run.
-
-### M3-5 Processing UI (`features/background_removal/`, `features/normalization/`)
-- **Deps**: M3-1..M3-4.
-- **Deliverables**:
-  - Controls per character/animation: background mode (off/passthrough/color/
-    rembg), colour picker + tolerance, canvas size override, fit mode, scale
-    policy, alignment mode, pivot selector, offsets; "Run stage" and "Run all".
-  - Before/after comparison view with per-frame navigation; undo processing
-    (revert to previous stage output / re-run without the optional stage).
-  - Batch operations across selected animations/characters, with per-animation
-    progress and error summary.
-- **Acceptance criteria**: before/after works; undo restores prior output;
-  processing a batch shows accurate progress and cancellation; UI verified by
-  launch for desktop layout.
+**Deviations from the original M3 outline**
+- Color mode does not include optional soft-edge feathering; boundaries are
+  preserved exactly and semi-transparent pixels are left untouched.
+- UI is implemented as modal Processing/Batch Process dialogs launched from
+  Characters (plus the existing `Characters` animation icons) rather than new
+  navigation sections; Animation Studio remains Milestone 4.
+- Batch processing selects multiple animations of one character, not multiple
+  characters in one dialog.
+- Project schema version stays 1 (the `Animation.processing` profile is an
+  additive field with defaults; the v2 migration belongs to M4-1).
 
 ---
 

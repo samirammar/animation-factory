@@ -26,12 +26,17 @@ uv run python -m animation_factory
 - `core/` — domain models, validation, project/settings persistence, events.
   Must not import `flet`, `ui`, or `features`.
 - `processing/` — pure image/CPU work (image loading, frame detection,
-  extraction, and later background removal, normalization, alignment, sheet
-  building). Must not import `flet` or `ui`; accepts progress callbacks and
-  cancellation tokens. Must be usable from tests and scripts headlessly.
+  extraction, background removal, normalization, alignment; later quality
+  checks, sheet building). Must not import `flet`, `ui`, or `core`; accepts
+  progress callbacks and cancellation tokens. Must be usable from tests and
+  scripts headlessly.
 - `core/character_service.py` and `core/import_service.py` — validated
   in-memory mutations plus staged import/frame-manifest handling. Services do
   not save `project.json`; the UI controller saves via `commit_project_change`.
+- `core/processing_service.py` — deterministic processing stages over extracted
+  frames, fingerprint-based freshness, in-memory preview, batch runner, job
+  history helpers. Original extracted frames are read-only; stage outputs live
+  under `working/<character>/<animation>/stages/<stage>/`.
 - `features/` — feature-specific UI and dialogs. Call `core`/`processing`
   services; do not reimplement persistence or image logic in views.
 - `ui/` — application shell, navigation, theme, shared components.
@@ -78,6 +83,16 @@ uv run python -m animation_factory
 - Flet 1.x API only: `ft.run(...)`, `ft.Page.show_dialog(...)` /
   `pop_dialog(...)`, `ft.FilledButton` / `OutlinedButton` / `TextButton`,
   `ft.Icons.*`. `ElevatedButton` no longer exists.
+- Flet 1.2 layout gotchas verified by probes: a tall `AlertDialog` with
+  `scrollable=True` can render nothing — use `scrollable=False` with a bounded
+  content height and an inner scrolling `Column`. `ft.Row(wrap=True)` inside a
+  scrollable dialog column can render a grey `ErrorWidget` — use a plain `Row`
+  sized to fit, or a `ListView`. Flet dialog `Row`/`Container` labels clip at
+  the scroll viewport top edge; keep a small spacer there.
+- Do not call `app.show_snack(...)` from inside a modal dialog: Flet stacks the
+  snackbar with dialogs, so a later `pop_dialog()` may dismiss the snackbar
+  instead of the dialog. Use inline feedback text inside the dialog and keep
+  `pop_dialog()` for the dialog itself.
 - Flet event handlers may take zero args or one event arg, sync or async.
   **Do not use `lambda x=value: ...` as a click handler** — Flet counts default
   params and will pass the event object into `x`. Use `functools.partial` or a

@@ -145,6 +145,126 @@ class PivotConfig(BaseModel):
         return self
 
 
+class BackgroundRemovalMode(StrEnum):
+    NONE = "none"
+    COLOR = "color"
+    REMBG = "rembg"
+
+    @property
+    def label(self) -> str:
+        return {
+            BackgroundRemovalMode.NONE: "Already transparent (none)",
+            BackgroundRemovalMode.COLOR: "Color keying",
+            BackgroundRemovalMode.REMBG: "AI (rembg)",
+        }[self]
+
+
+class ScaleMode(StrEnum):
+    FIT = "fit"
+    NONE = "none"
+
+    @property
+    def label(self) -> str:
+        return {
+            ScaleMode.FIT: "Fit uniformly (shared scale)",
+            ScaleMode.NONE: "Canvas only (no scaling)",
+        }[self]
+
+
+class ProcessingStage(StrEnum):
+    BACKGROUND_REMOVAL = "background_removal"
+    NORMALIZATION = "normalization"
+    PIVOT_ALIGNMENT = "pivot_alignment"
+
+    @property
+    def label(self) -> str:
+        return {
+            ProcessingStage.BACKGROUND_REMOVAL: "Background removal",
+            ProcessingStage.NORMALIZATION: "Canvas normalization",
+            ProcessingStage.PIVOT_ALIGNMENT: "Pivot alignment",
+        }[self]
+
+
+_HEX_COLOR_PATTERN = re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def normalize_hex_color(value: str) -> str:
+    """Validate ``#RGB``/``#RRGGBB`` and return uppercase ``#RRGGBB``."""
+    cleaned = value.strip()
+    match = _HEX_COLOR_PATTERN.fullmatch(cleaned)
+    if not match:
+        raise ValueError("Color must be a hex value such as #FFFFFF.")
+    digits = match.group(1).upper()
+    if len(digits) == 3:
+        digits = "".join(char * 2 for char in digits)
+    return f"#{digits}"
+
+
+class BackgroundRemovalConfig(BaseModel):
+    """Optional background-removal settings for one animation."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    mode: BackgroundRemovalMode = BackgroundRemovalMode.NONE
+    color: str = "#FFFFFF"
+    tolerance: int = Field(default=12, ge=0, le=100)
+
+    @field_validator("color")
+    @classmethod
+    def _validate_color(cls, value: str) -> str:
+        return normalize_hex_color(value)
+
+
+class NormalizationConfig(BaseModel):
+    """Output canvas settings; scaling is shared across all frames of an animation."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    width: int = Field(default=DEFAULT_FRAME_WIDTH, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    height: int = Field(default=DEFAULT_FRAME_HEIGHT, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
+    scale_mode: ScaleMode = ScaleMode.FIT
+    allow_upscale: bool = False
+
+
+class FrameOffset(BaseModel):
+    """Manual pixel offset applied to one frame during pivot alignment."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    x: int = Field(default=0, ge=-8192, le=8192)
+    y: int = Field(default=0, ge=-8192, le=8192)
+
+
+class AlignmentConfig(BaseModel):
+    """Pivot / foot-contact alignment and manual offsets for one animation."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    pivot: PivotConfig = Field(default_factory=PivotConfig)
+    foot_contact: bool = False
+    offset_x: int = Field(default=0, ge=-8192, le=8192)
+    offset_y: int = Field(default=0, ge=-8192, le=8192)
+    frame_offsets: dict[str, FrameOffset] = Field(default_factory=dict)
+
+    @field_validator("frame_offsets")
+    @classmethod
+    def _validate_frame_offsets(cls, value: dict[str, FrameOffset]) -> dict[str, FrameOffset]:
+        cleaned: dict[str, FrameOffset] = {}
+        for key, offset in value.items():
+            cleaned[_clean_id(key)] = offset
+        return cleaned
+
+
+class ProcessingConfig(BaseModel):
+    """Reusable processing profile; each pipeline stage can be re-run on its own."""
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    background: BackgroundRemovalConfig = Field(default_factory=BackgroundRemovalConfig)
+    normalization: NormalizationConfig = Field(default_factory=NormalizationConfig)
+    alignment: AlignmentConfig = Field(default_factory=AlignmentConfig)
+
+
 class Animation(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -154,6 +274,7 @@ class Animation(BaseModel):
     loop: bool = True
     playback_direction: PlaybackDirection = PlaybackDirection.FORWARD
     frames: list[str] = Field(default_factory=list)
+    processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
 
     @field_validator("name")
     @classmethod

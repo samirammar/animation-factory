@@ -407,22 +407,35 @@ def _reference_tile(
 
 
 def _animations_card(app: "FactoryApp", character: Character) -> ft.Control:
+    header_actions: list[ft.Control] = []
+    if any(animation.frames for animation in character.animations):
+        header_actions.append(
+            secondary_button(
+                "Batch Process",
+                icon=ft.Icons.TUNE,
+                on_click=partial(app.request_batch_process, character.id),
+                tooltip="Run all processing stages for several animations at once",
+            )
+        )
+    header_actions.extend(
+        [
+            secondary_button(
+                "New Animation",
+                icon=ft.Icons.ADD,
+                on_click=partial(app.request_new_animation, character.id),
+            ),
+            primary_button(
+                "Import Frames",
+                icon=ft.Icons.FILE_UPLOAD_OUTLINED,
+                on_click=partial(app.request_import_frames, character.id),
+            ),
+        ]
+    )
     header = card_header(
         "Animations",
         "Each animation owns its FPS, loop setting, playback direction, and frame order.",
         trailing=ft.Row(
-            controls=[
-                secondary_button(
-                    "New Animation",
-                    icon=ft.Icons.ADD,
-                    on_click=partial(app.request_new_animation, character.id),
-                ),
-                primary_button(
-                    "Import Frames",
-                    icon=ft.Icons.FILE_UPLOAD_OUTLINED,
-                    on_click=partial(app.request_import_frames, character.id),
-                ),
-            ],
+            controls=header_actions,
             spacing=8,
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -504,6 +517,16 @@ def _animation_row(
                 ),
                 ft.Row(
                     controls=[
+                        icon_button(
+                            ft.Icons.TUNE,
+                            tooltip="Process frames (background, normalize, align)",
+                            color=COLORS.accent,
+                            on_click=partial(
+                                app.request_process_frames,
+                                character.id,
+                                animation.id,
+                            ),
+                        ),
                         icon_button(
                             ft.Icons.EDIT_OUTLINED,
                             tooltip="Edit animation",

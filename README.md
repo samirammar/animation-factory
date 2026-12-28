@@ -8,7 +8,7 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ## Status
 
-**Milestones 1–2 are implemented.**
+**Milestones 1–3 are implemented.**
 
 ### Milestone 1 — Foundation
 
@@ -58,6 +58,40 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   appended to the target animation in order. Staged originals remain under
   `sources/imports/<import_id>/` as provenance.
 
+### Milestone 3 — Processing: Background Removal, Normalization & Alignment
+
+- **Processing workspace** launched from a character animation row (Tune icon
+  **Process frames**) with a modal before/after preview and a Batch Process
+  dialog for running the pipeline across selected animations.
+- **Background removal** (optional per animation):
+  - keep existing transparency (no pixel change),
+  - border-connected color keying with manual hex color, border-color sampling,
+    and 0–100 tolerance; enclosed background-colored details, one-pixel
+    outlines, and semi-transparent edge pixels are preserved,
+  - optional local AI removal with `rembg` when the extra is installed (clear
+    inline message with install instructions otherwise).
+- **Canvas normalization**: configurable width/height, transparent padding,
+  aspect ratio preserved, one shared uniform scale factor for every frame of an
+  animation (no per-frame scale fluctuations), `Fit uniformly` or `Canvas only`
+  modes, optional upscaling (off by default), and lossless no-resample output
+  when the scale is 1×.
+- **Pivot & alignment**: center, bottom center, bottom left, bottom right, and
+  custom normalized pivot; foot-contact baseline alignment; global X/Y offsets;
+  per-frame manual X/Y offsets; clipping warnings; overlay guides (canvas border,
+  opaque bounding box, pivot crosshair) on a checkerboard preview.
+- **Reusable pipeline**: background removal → canvas normalization → pivot
+  alignment. Every stage is deterministic, independently runnable via its own
+  **Run Stage** button, and stores outputs under
+  `working/<character_id>/<animation_id>/stages/<stage>/` with an atomic
+  manifest. Fingerprints mark each stage as **Up to date** or **Needs run** when
+  frames or settings change without touching the extracted originals.
+- **Undo/reset**: **Reset Processing** restores default dimensions/pivot and
+  clears manual offsets; extracted frames remain untouched and any stage can be
+  re-run with new settings.
+- **Background execution**: previews and stage runs execute off the UI thread
+  with progress bars, cancellation, persisted `ProcessingJob` entries, and
+  per-animation failure summaries in batch runs.
+
 Sections not yet built (Animation Studio, Frame Editor, Sprite Sheet Generator,
 Godot Export) show clearly labelled planned status views. See
 [`docs/task-breakdown.md`](docs/task-breakdown.md) for the remaining milestones.
@@ -86,7 +120,7 @@ Equivalent launch commands:
 uv run python -m animation_factory
 ```
 
-Optional background-removal engine (Milestone 3):
+Optional AI background-removal engine:
 
 ```bash
 uv sync --extra rembg
@@ -112,9 +146,17 @@ and only needed when AI background removal is selected.
 5. Review the preview (frame count, empty/duplicate warnings), toggle
    transparent-margin trimming if desired, then click **Accept N Frames**.
 6. Saved frames appear in the animation row's frame count and in the dashboard's
-   processed-frame total. Multi-stage image processing, preview playback, frame
-   editing, quality checks, sprite sheets, and Godot export arrive in Milestones
-   3–6.
+   processed-frame total.
+7. Click the Tune icon on an animation row to open **Process Frames**. Choose
+   background handling, canvas size/scaling, pivot, foot-contact, global and
+   per-frame offsets, review the before/after preview, then **Run Stage** or
+   **Run All Stages**. **Reset Processing** restores defaults without touching
+   extracted originals.
+8. Use **Batch Process** on the Animations card to run all stages for several
+   animations of the character with their saved profiles.
+
+Preview playback, frame editing, quality checks, sprite sheets, and Godot export
+arrive in Milestones 4–6.
 
 ## Data layout
 
@@ -144,7 +186,12 @@ Each project lives in its own folder, default parent `~/AnimationFactoryProjects
 │   ├── characters/<character_id>/references/   # copied reference images
 │   └── imports/<import_id>/                    # staged import originals
 ├── working/          # intermediate processed files
-│   └── <character_id>/<animation_id>/extracted/  # frames + manifest.json
+│   └── <character_id>/<animation_id>/
+│       ├── extracted/   # source frames + manifest.json (never modified)
+│       └── stages/      # per-stage outputs + manifests
+│           ├── background_removal/
+│           ├── normalization/
+│           └── pivot_alignment/
 ├── approved/         # approved frames
 ├── spritesheets/     # generated sprite sheets + metadata
 ├── exports/          # Godot export output
@@ -166,16 +213,21 @@ src/animation_factory/
 │   ├── project_manager.py   # create/open/save/duplicate/import + recents
 │   ├── character_service.py # character/animation/reference-image operations
 │   ├── import_service.py    # staging, extraction plans, accept + manifest
+│   ├── processing_service.py# stages, fingerprints, preview, batch, jobs
 │   └── events.py            # synchronous event bus
 ├── processing/              # headless image processing (no Flet imports)
 │   ├── image_loader.py      # format validation, RGBA loading, natural sort
 │   ├── frame_detector.py    # grid, connected components, manual regions
 │   ├── frame_extractor.py   # frame planning, flags, lossless PNG writing
+│   ├── background.py        # passthrough / color key / optional rembg
+│   ├── normalization.py     # shared-scale canvas normalization
+│   ├── alignment.py         # pivot, foot-contact, offsets, clipping
 │   └── errors.py            # processing error/cancellation types
 ├── features/
 │   ├── dashboard/           # dashboard view and cards
 │   ├── characters/          # character workspace + dialogs
 │   ├── frame_import/        # import wizard (sheet + individual images)
+│   ├── processing/          # per-animation and batch processing dialogs
 │   ├── projects/            # project dialogs (new, duplicate, confirm)
 │   └── settings/            # application settings view
 ├── ui/

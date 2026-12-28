@@ -19,10 +19,15 @@ from ..processing.image_loader import inspect_image
 from ..utils.files import atomic_write_json, read_json, unique_path
 from .constants import SOURCES_DIR, WORKING_DIR
 from .models import (
+    AlignmentConfig,
     Animation,
+    BackgroundRemovalConfig,
     Character,
+    FrameOffset,
+    NormalizationConfig,
     PivotConfig,
     PlaybackDirection,
+    ProcessingConfig,
     Project,
     new_id,
     utcnow,
@@ -59,6 +64,17 @@ def get_animation(character: Character, animation_id: str) -> Animation:
             return animation
     raise ProjectValidationError(
         f"Animation not found for '{character.name}': '{animation_id}'."
+    )
+
+
+def default_processing_config(project: Project, character: Character) -> ProcessingConfig:
+    """Starting processing profile derived from character and project defaults."""
+    return ProcessingConfig(
+        normalization=NormalizationConfig(
+            width=character.frame_width or project.frame_width,
+            height=character.frame_height or project.frame_height,
+        ),
+        alignment=AlignmentConfig(pivot=character.pivot.model_copy(deep=True)),
     )
 
 
@@ -249,6 +265,7 @@ def add_animation(
             fps=project.default_fps if fps is None else fps,
             loop=loop,
             playback_direction=direction,
+            processing=default_processing_config(project, character),
         )
     except ValidationError as exc:
         raise _model_error(exc) from exc
@@ -313,12 +330,13 @@ def update_animation(
 
 def _clone_animation_frames(
     project: Project, character_id: str, source: Animation, target: Animation
-) -> None:
+) -> dict[str, str]:
+    """Copy extracted frames to a duplicate animation; returns old->new frame id map."""
     base = _require_directory(project) / WORKING_DIR / character_id
     source_dir = base / source.id / "extracted"
     manifest_path = source_dir / "manifest.json"
     if not manifest_path.is_file():
-        return
+        return {}
 
     try:
         manifest = read_json(manifest_path)
@@ -397,6 +415,7 @@ def _clone_animation_frames(
                 f"Could not copy frames for animation '{source.name}': {exc}"
             ) from exc
         raise
+    return id_map
 
 
 def duplicate_animation(
@@ -434,12 +453,93 @@ def duplicate_animation(
             f"An animation named '{duplicate.name}' already exists for '{character.name}'."
         )
 
+    processing = source.processing.model_copy(deep=True)
+    id_map: dict[str, str] = {}
     if source.frames:
-        _clone_animation_frames(project, character.id, source, duplicate)
+        id_map = _clone_animation_frames(project, character.id, source, duplicate)
+    processing.alignment.frame_offsets = {
+        id_map[old_id]: offset
+        for old_id, offset in processing.alignment.frame_offsets.items()
+        if old_id in id_map
+    }
+    duplicate.processing = processing
 
     character.animations = [*character.animations, duplicate]
     character.updated_at = utcnow()
     return duplicate
+
+
+def update_animation_processing(
+    project: Project,
+    character_id: str,
+    animation_id: str,
+    *,
+    background: BackgroundRemovalConfig | None = None,
+    normalization: NormalizationConfig | None = None,
+    alignment: AlignmentConfig | None = None,
+) -> Animation:
+    """Replace the processing profile of an animation after full model validation."""
+    character = get_character(project, character_id)
+    current = get_animation(character, animation_id)
+    processing = current.processing.model_copy(deep=True)
+    if background is not None:
+        processing.background = background
+    if normalization is not None:
+        processing.normalization = normalization
+    if alignment is not None:
+        processing.alignment = alignment
+
+    payload = current.model_dump(mode="json")
+    payload["processing"] = processing.model_dump(mode="json")
+    try:
+        updated = Animation.model_validate(payload)
+    except ValidationError as exc:
+        raise _model_error(exc) from exc
+
+    character.animations = [
+        updated if animation.id == current.id else animation
+        for animation in character.animations
+    ]
+    character.updated_at = utcnow()
+    return updated
+
+
+def set_frame_offset(
+    project: Project,
+    character_id: str,
+    animation_id: str,
+    frame_id: str,
+    x: int,
+    y: int,
+) -> Animation:
+    """Set (or clear, for 0,0) the manual alignment offset of one frame."""
+    character = get_character(project, character_id)
+    animation = get_animation(character, animation_id)
+    if frame_id not in animation.frames:
+        raise ProjectValidationError(f"Frame not found in animation: '{frame_id}'.")
+    try:
+        alignment = animation.processing.alignment.model_copy(deep=True)
+        if x == 0 and y == 0:
+            alignment.frame_offsets.pop(frame_id, None)
+        else:
+            alignment.frame_offsets[frame_id] = FrameOffset(x=x, y=y)
+    except ValidationError as exc:
+        raise _model_error(exc) from exc
+    return update_animation_processing(
+        project, character_id, animation_id, alignment=alignment
+    )
+
+
+def clear_frame_offsets(
+    project: Project, character_id: str, animation_id: str
+) -> Animation:
+    character = get_character(project, character_id)
+    animation = get_animation(character, animation_id)
+    alignment = animation.processing.alignment.model_copy(deep=True)
+    alignment.frame_offsets = {}
+    return update_animation_processing(
+        project, character_id, animation_id, alignment=alignment
+    )
 
 
 def remove_animation(project: Project, character_id: str, animation_id: str) -> Animation:

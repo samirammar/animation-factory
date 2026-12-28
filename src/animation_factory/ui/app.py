@@ -18,6 +18,8 @@ from ..features.characters.dialogs import AnimationDialog, CharacterDialog
 from ..features.characters.view import build_characters_view
 from ..features.dashboard.view import build_dashboard
 from ..features.frame_import.dialog import FrameImportDialog
+from ..features.processing.batch_dialog import BatchProcessDialog
+from ..features.processing.dialog import ProcessingDialog
 from ..features.projects.dialogs import ConfirmDialog, DuplicateProjectDialog, NewProjectDialog
 from ..features.settings.view import build_settings_view
 from ..processing.image_loader import FILE_PICKER_IMAGE_EXTENSIONS
@@ -743,6 +745,45 @@ class FactoryApp:
             on_confirm=delete,
             danger=True,
         ).open()
+
+    def request_process_frames(self, character_id: str, animation_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            self.show_snack("Open or create a project first.", kind="warning")
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+            animation = character_service.get_animation(character, animation_id)
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+            return
+        if not animation.frames:
+            self.show_snack(
+                "Import frames for this animation before processing them.",
+                kind="warning",
+            )
+            return
+        try:
+            ProcessingDialog(self, character.id, animation.id).open()
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
+
+    def request_batch_process(self, character_id: str) -> None:
+        project = self.current_project
+        if project is None:
+            self.show_snack("Open or create a project first.", kind="warning")
+            return
+        try:
+            character = character_service.get_character(project, character_id)
+            if not any(animation.frames for animation in character.animations):
+                self.show_snack(
+                    "No animations in this character have extracted frames to process.",
+                    kind="warning",
+                )
+                return
+            BatchProcessDialog(self, character_id).open()
+        except ProjectError as exc:
+            self.show_snack(str(exc), kind="error")
 
     def request_import_frames(
         self, character_id: str | None = None, animation_id: str | None = None

@@ -3,6 +3,36 @@
 All notable changes to Animation Factory are documented in this file.
 This project follows semantic versioning once public releases begin.
 
+## [Unreleased]
+
+### Added
+
+- **Animation Studio review tools**: pixel-perfect scaling (default for frames
+  up to 256 px), onion skin (1–2 frames each side, tinted earlier/later),
+  ground line, cycle timing in the timeline header, and keyboard shortcuts
+  (Space/K, ←/→, Shift+←/→, Home/End, O, G, P).
+- **Export Video scale** option (1×–8×, nearest-neighbour), suggested from the
+  frame size so small sprites export at a reviewable size.
+
+### Fixed
+
+- GIF export played at the wrong speed: every frame delay was truncated to
+  whole centiseconds (18 fps played at 20 fps, 24 fps at 25 fps). Delays now
+  follow the exact cumulative timeline.
+- GIF export quantized each frame to its own palette, so flat colours
+  flickered between frames. All frames now share one palette with no dither.
+- MP4 export silently cropped the last row/column of odd-sized frames; frames
+  are now padded to even dimensions.
+- MP4 export used MPEG-4 Part 2 (`mp4v`), which browsers and chat apps do not
+  play; H.264 is now used when available, with `mp4v` as the fallback.
+- Repeating a play-once ping-pong animation in a video showed the seam frame
+  twice in a row.
+- Studio previews of small sprites were blurred by fractional LANCZOS
+  upscaling.
+- Changing FPS or speed while playing at a low rate waited for the old frame
+  deadline (up to a second at 1 fps) before taking effect.
+- Late progress updates overwrote "Cancelling…" in the Export Video dialog.
+
 ## [0.1.0] — 2026-12-28
 
 First production release. Completes Milestones 1–7 in `docs/plan.md` and

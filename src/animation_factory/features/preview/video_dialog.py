@@ -44,6 +44,7 @@ class VideoExportDialog:
         default_fps: int | None = None,
         background: str = "checker",
         background_color: str = "#1B2430",
+        frame_size: tuple[int, int] | None = None,
     ) -> None:
         self.app = app
         self.project = app.current_project
@@ -60,6 +61,12 @@ class VideoExportDialog:
         self._cancel_event: threading.Event | None = None
         self._progress_token = 0
         self._default_fps = default_fps or self.animation.fps
+        self._frame_size = frame_size
+        self._default_scale = (
+            video_export_service.suggest_video_scale(*frame_size)
+            if frame_size is not None
+            else 1
+        )
         self._background = background if background in ("checker", "color") else "checker"
         try:
             self._background_color = normalize_hex_color(background_color)
@@ -97,6 +104,16 @@ class VideoExportDialog:
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
         )
+        self.scale_dropdown = styled_dropdown(
+            label="Scale",
+            value=str(self._default_scale),
+            options=[
+                ft.DropdownOption(key=str(scale), text=self._scale_label(scale))
+                for scale in video_export_service.SCALE_OPTIONS
+            ],
+            on_select=self._on_scale_changed,
+            expand=True,
+        )
         self.background_dropdown = styled_dropdown(
             label="Background",
             value=self._background,
@@ -131,6 +148,7 @@ class VideoExportDialog:
             self.fps_field,
             self.background_dropdown,
             self.repeats_field,
+            self.scale_dropdown,
             self.bg_color_field,
         ]
         self.error_text = form_error_text()
@@ -170,11 +188,13 @@ class VideoExportDialog:
                     controls=[self.background_dropdown, self.repeats_field],
                     spacing=10,
                 ),
+                ft.Row(controls=[self.scale_dropdown], spacing=10),
                 self.bg_color_row,
                 ft.Text(
                     f"Exports the final processed frames in the animation's saved "
-                    f"direction ({direction}) and loop setting. Preview zoom and grid "
-                    "are not included. GIF files loop forever in viewers.",
+                    f"direction ({direction}) and loop setting. Scaling uses whole "
+                    "pixels so sprites stay sharp. Preview zoom and grid are not "
+                    "included. GIF files loop forever in viewers.",
                     size=11,
                     color=COLORS.text_dim,
                 ),
@@ -201,7 +221,16 @@ class VideoExportDialog:
         self.app.page.show_dialog(self.dialog)
         self.app.page.update()
 
+    def _scale_label(self, scale: int) -> str:
+        if self._frame_size is None:
+            return f"{scale}×"
+        width, height = self._frame_size
+        return f"{scale}× · {width * scale}×{height * scale} px"
+
     # ----------------------------------------------------------------- actions
+
+    def _on_scale_changed(self, _event: object = None) -> None:
+        self.app.page.update()
 
     def _on_format_changed(self, _event: object = None) -> None:
         self.app.page.update()
@@ -325,6 +354,10 @@ class VideoExportDialog:
 
         fmt = self.format_dropdown.value or "mp4"
         try:
+            scale = int(self.scale_dropdown.value or self._default_scale)
+        except ValueError:
+            scale = self._default_scale
+        try:
             options = video_export_service.validate_options(
                 video_export_service.VideoExportOptions(
                     format=fmt,
@@ -332,6 +365,7 @@ class VideoExportDialog:
                     background=background,
                     background_color=color,
                     repeats=repeats,
+                    scale=scale,
                 )
             )
         except ProjectError as exc:
@@ -401,6 +435,9 @@ class VideoExportDialog:
 
     async def _apply_progress(self, token: int, value: float) -> None:
         if self._closed or not self._busy or token != self._progress_token:
+            return
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            # Keep "Cancelling…" visible; late progress must not overwrite it.
             return
         clamped = max(0.0, min(1.0, value))
         self.progress_bar.value = clamped

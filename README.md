@@ -108,11 +108,27 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
     animation's playback direction (forward, reverse, ping-pong);
   - transparent checkerboard or solid background colour, zoom (50%–300%), grid
     overlay, and frame counter;
+  - **pixel-perfect scaling** (whole-number nearest-neighbour enlargement, on
+    by default for frames up to 256 px) so sprites are not blurred, with a
+    per-pixel grid when pixels are large enough;
+  - **onion skin** (off / 1 / 2 frames each side): earlier frames ghosted in
+    red, later frames in green, wrapping at the loop seam for looping
+    animations;
+  - **ground line** at the lowest opaque row across all frames, to spot foot
+    sliding, bobbing, and floating or sinking frames;
+  - timeline timing: seconds per cycle and milliseconds per frame at the
+    current preview rate;
+  - keyboard shortcuts: Space/K play-pause, ←/→ (or J/L, `,`/`.`) step,
+    Shift+←/→ step 10, Home/End first/last, O onion skin, G ground line,
+    P pixel-perfect (ignored while typing or when a dialog is open);
   - deterministic time-based `PreviewController` (no drift, non-overlapping
     timer updates) with per-animation preferences preserved for the session;
   - character/animation selectors for previewing animations independently;
   - **Export Video** button that saves the final frames as a review video:
-    MP4 (OpenCV `mp4v`) or animated GIF, configurable FPS, repeat cycles,
+    MP4 (H.264 where the OpenCV build supports it, otherwise `mp4v`; odd
+    frame sizes are padded, never cropped) or animated GIF (exact frame timing
+    and one shared palette, so no colour flicker), whole-number **scale**
+    (1×–8×, suggested from the frame size), configurable FPS, repeat cycles,
     checkerboard or solid background colour, saved-frame playback direction
     and loop semantics, progress with cancellation, and a destination chosen
     in the save dialog.
@@ -329,7 +345,8 @@ and only needed when AI background removal is selected.
    animations of the character with their saved profiles.
 9. Open **Animation Studio** to preview the processed animation: step frames,
    play/pause/stop, adjust preview FPS/speed/loop, pick checkerboard or solid
-   background, zoom, toggle the grid, and click timeline frames. **Export
+   background, zoom, toggle the grid, pixel-perfect scaling, onion skin, and
+   ground line, and click timeline frames (see the keyboard shortcuts above). **Export
    Video** saves an MP4 or animated GIF of the final frames for review (choose
    format, FPS, repeat cycles, and background in the dialog). Preview
    preferences persist per animation for the session.

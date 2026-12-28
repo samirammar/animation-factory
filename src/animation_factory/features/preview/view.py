@@ -28,10 +28,21 @@ from ...ui.components.primitives import (
     styled_dropdown,
     styled_text_field,
 )
-from ...ui.components.thumbnails import render_studio_frame, render_thumbnail
+from ...ui.components.thumbnails import (
+    ONION_NEXT_TINT,
+    ONION_PREVIOUS_TINT,
+    ground_row,
+    render_studio_frame,
+    render_thumbnail,
+)
 from ...ui.theme import COLORS
-from .controller import PreviewController
-from .state import PreviewPreferences
+from .controller import PreviewController, onion_neighbours, shortcut_action
+from .state import (
+    MAX_ONION_SKIN,
+    ONION_SKIN_OPTIONS,
+    PreviewPreferences,
+    default_pixel_perfect,
+)
 from .video_dialog import VideoExportDialog
 
 if TYPE_CHECKING:
@@ -67,6 +78,15 @@ ZOOM_OPTIONS: tuple[tuple[float, str], ...] = (
 
 def _option_key(value: float) -> str:
     return f"{value:g}"
+
+
+def _format_seconds(seconds: float) -> str:
+    return f"{seconds:.2f} s" if seconds < 10 else f"{seconds:.1f} s"
+
+
+RenderParams = tuple[str, str, float, bool, bool, int, bool, bool]
+"""background, background colour, zoom, grid, pixel-perfect, onion depth,
+ground line, loop (only meaningful for onion wrap-around)."""
 
 
 class AnimationStudioView:
@@ -116,6 +136,11 @@ class AnimationStudioView:
             height=118, content=self._placeholder("Timeline appears once frames load.")
         )
         self._loading = False
+        self._ground_y: int | None = None
+        self._frame_size: tuple[int, int] | None = None
+        self._text_input_focused = False
+        self._keyboard_installed = False
+        self._previous_keyboard_handler: object = None
 
     # ------------------------------------------------------------------ build
 
@@ -560,6 +585,59 @@ class AnimationStudioView:
             label_style=ft.TextStyle(size=12, color=COLORS.text),
             on_change=self._on_grid_changed,
         )
+        self.bg_color_field.on_focus = self._on_text_focus
+        self.bg_color_field.on_blur = self._on_text_blur
+        self.pixel_checkbox = ft.Checkbox(
+            label="Pixel-perfect scaling",
+            value=bool(prefs.pixel_perfect),
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=12, color=COLORS.text),
+            tooltip=(
+                "Enlarge by whole pixels with no smoothing (P). Best for sprites; "
+                "turn off for large painted frames."
+            ),
+            on_change=self._on_pixel_changed,
+        )
+        self.onion_dropdown = styled_dropdown(
+            label="Onion skin",
+            value=str(prefs.onion_skin),
+            options=[
+                ft.DropdownOption(key=str(depth), text=label)
+                for depth, label in ONION_SKIN_OPTIONS
+            ],
+            on_select=self._on_onion_changed,
+        )
+        self.ground_checkbox = ft.Checkbox(
+            label="Ground line",
+            value=prefs.ground_line,
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=12, color=COLORS.text),
+            tooltip=(
+                "Line at the lowest opaque row of all frames (G): shows foot "
+                "sliding, bobbing, and frames that float or sink."
+            ),
+            on_change=self._on_ground_changed,
+        )
+
+        def swatch(rgb: tuple[int, int, int]) -> ft.Container:
+            return ft.Container(
+                width=10,
+                height=10,
+                border_radius=2,
+                bgcolor="#{:02X}{:02X}{:02X}".format(*rgb),
+            )
+
+        self.onion_legend = ft.Row(
+            controls=[
+                swatch(ONION_PREVIOUS_TINT),
+                ft.Text("earlier frames", size=11, color=COLORS.text_dim),
+                swatch(ONION_NEXT_TINT),
+                ft.Text("later frames", size=11, color=COLORS.text_dim),
+            ],
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            visible=prefs.onion_skin > 0,
+        )
 
     def _build_controls_card(self) -> ft.Control:
         assert self.animation is not None and self.prefs is not None
@@ -601,9 +679,19 @@ class AnimationStudioView:
                     self.bg_color_row,
                     divider(),
                     self.zoom_dropdown,
+                    self.pixel_checkbox,
                     self.grid_checkbox,
+                    self.ground_checkbox,
+                    self.onion_dropdown,
+                    self.onion_legend,
                     ft.Text(
                         f"Animation direction: {self.animation.playback_direction.label}",
+                        size=11,
+                        color=COLORS.text_dim,
+                    ),
+                    ft.Text(
+                        "Keys: Space play/pause · ←/→ step · Home/End · "
+                        "O onion · G ground · P pixels",
                         size=11,
                         color=COLORS.text_dim,
                     ),
@@ -654,6 +742,7 @@ class AnimationStudioView:
                 background_color=(
                     prefs.background_color if prefs is not None else "#1B2430"
                 ),
+                frame_size=self._frame_size,
             )
         except ProjectError as exc:
             self.app.show_snack(str(exc), kind="error")
@@ -725,6 +814,19 @@ class AnimationStudioView:
             self._handle_load_error("This animation has no frames to preview.")
             return
         prefs.frame_index = max(0, min(prefs.frame_index, len(self.frames) - 1))
+        if prefs.pixel_perfect is None:
+            prefs.pixel_perfect = default_pixel_perfect(result.width, result.height)
+        self.pixel_checkbox.value = bool(prefs.pixel_perfect)
+        self._frame_size = (result.width, result.height)
+        images = [frame.image for frame in self.frames]
+        try:
+            ground_y = await asyncio.to_thread(ground_row, images)
+        except Exception:  # guide only; never block the preview on it
+            logger.exception("Ground line detection failed")
+            ground_y = None
+        if self._disposed or token != self._load_token:
+            return
+        self._ground_y = ground_y
         self.controller = PreviewController(
             len(self.frames),
             fps=prefs.fps,
@@ -758,6 +860,7 @@ class AnimationStudioView:
         self._display_frame(self.controller.current_frame)
         self._start_prefetch()
         self._update_playback_buttons()
+        self._install_keyboard()
         self.app.page.update()
 
     @staticmethod
@@ -850,14 +953,30 @@ class AnimationStudioView:
             )
             self._timeline_cards[index] = tile
             cards.append(tile)
-        self._timeline_info.value = (
-            f"{len(self.frames)} frame{'s' if len(self.frames) != 1 else ''}"
-        )
+        self._update_timeline_info()
         self._timeline_host.content = ft.Row(
             controls=cards,
             spacing=8,
             scroll=ft.ScrollMode.AUTO,
         )
+
+    def _update_timeline_info(self) -> None:
+        """Frame count plus real timing of one cycle at the current preview rate."""
+        if not self.frames:
+            return
+        count = len(self.frames)
+        text = f"{count} frame{'s' if count != 1 else ''}"
+        controller = self.controller
+        if controller is not None and controller.sequence:
+            steps = len(controller.sequence)
+            cycle = steps / controller.rate
+            per_frame_ms = 1000 / controller.rate
+            label = "cycle" if controller.loop else "play-through"
+            text += (
+                f" · {_format_seconds(cycle)} per {label} at "
+                f"{controller.rate:g} fps ({per_frame_ms:.0f} ms/frame)"
+            )
+        self._timeline_info.value = text
 
     def _on_timeline_click(self, index: int, _event: object = None) -> None:
         if self.controller is None or self._disposed:
@@ -871,21 +990,55 @@ class AnimationStudioView:
         self._update_playback_buttons()
         self.app.page.update()
 
-    @staticmethod
-    def _render_key(
-        index: int,
-        *,
-        background: str,
-        background_color: str,
-        zoom: float,
-        grid: bool,
-    ) -> tuple[object, ...]:
+    def _render_params(self) -> RenderParams:
+        prefs = self.prefs
+        assert prefs is not None
         return (
-            index,
-            background,
-            background_color if background == "color" else "",
-            zoom,
-            grid,
+            prefs.background,
+            prefs.background_color if prefs.background == "color" else "",
+            prefs.zoom,
+            prefs.grid,
+            bool(prefs.pixel_perfect),
+            prefs.onion_skin,
+            prefs.ground_line,
+            # Loop only changes the picture when onion ghosts wrap around.
+            prefs.loop if prefs.onion_skin > 0 else True,
+        )
+
+    @staticmethod
+    def _render_key(index: int, params: RenderParams) -> tuple[object, ...]:
+        return (index, *params)
+
+    def _render_frame(
+        self,
+        frames: list[processing_service.FinalFrame],
+        index: int,
+        params: RenderParams,
+        ground_y: int | None,
+    ) -> bytes:
+        """Render one Studio frame; safe to call from the prefetch thread."""
+        background, background_color, zoom, grid, pixel, onion, ground, loop = params
+        ghosts = [
+            (
+                frames[target].image,
+                ONION_PREVIOUS_TINT if offset < 0 else ONION_NEXT_TINT,
+                opacity,
+            )
+            for target, offset, opacity in onion_neighbours(
+                index, len(frames), depth=onion, loop=loop
+            )
+        ]
+        return render_studio_frame(
+            frames[index].image,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            background=background,
+            background_color=background_color or "#1B2430",
+            zoom=zoom,
+            grid=grid,
+            pixel_perfect=pixel,
+            onion=ghosts,
+            ground_y=ground_y if ground else None,
         )
 
     def _store_render_locked(
@@ -902,25 +1055,12 @@ class AnimationStudioView:
         index = max(0, min(count - 1, index))
         prefs = self.prefs
         prefs.frame_index = index
-        key = self._render_key(
-            index,
-            background=prefs.background,
-            background_color=prefs.background_color,
-            zoom=prefs.zoom,
-            grid=prefs.grid,
-        )
+        params = self._render_params()
+        key = self._render_key(index, params)
         with self._render_lock:
             data = self._render_cache.get(key)
         if data is None:
-            data = render_studio_frame(
-                self.frames[index].image,
-                width=PREVIEW_WIDTH,
-                height=PREVIEW_HEIGHT,
-                background=prefs.background,
-                background_color=prefs.background_color,
-                zoom=prefs.zoom,
-                grid=prefs.grid,
-            )
+            data = self._render_frame(self.frames, index, params, self._ground_y)
             with self._render_lock:
                 self._store_render_locked(key, data)
         # Reuse one Image control so Flet only patches its source bytes
@@ -1026,6 +1166,30 @@ class AnimationStudioView:
         self._update_playback_buttons()
         self.app.page.update()
 
+    def _restart_play_loop(self) -> None:
+        """Wake playback after a rate change.
+
+        The loop sleeps until the next frame boundary computed at the old
+        rate; at 1 fps that is up to a second before a new FPS takes effect.
+        Starting a fresh loop (and retiring the old one by token) applies the
+        new timing immediately.
+        """
+        if self._disposed or self.controller is None or not self.controller.is_playing:
+            return
+        self._play_token += 1
+        self.app.page.run_task(self._play_loop, self._play_token)
+
+    def _jump_to(self, index: int) -> None:
+        if self.controller is None or self._disposed:
+            return
+        if self.controller.is_playing:
+            self.controller.pause(self._now())
+        self._play_token += 1
+        self.controller.set_current_frame(index)
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
     def _on_previous(self, _event: object = None) -> None:
         self._step(-1)
 
@@ -1077,17 +1241,11 @@ class AnimationStudioView:
         self._prefetch_token += 1
         token = self._prefetch_token
         frames = list(self.frames)
-        prefs = self.prefs
-        params = (
-            prefs.background,
-            prefs.background_color,
-            prefs.zoom,
-            prefs.grid,
-        )
+        params = self._render_params()
         order = self._prefetch_order(len(frames))
         thread = threading.Thread(
             target=self._prefetch_worker,
-            args=(token, frames, order, params),
+            args=(token, frames, order, params, self._ground_y),
             name="studio-preview-prefetch",
             daemon=True,
         )
@@ -1098,32 +1256,18 @@ class AnimationStudioView:
         token: int,
         frames: list[processing_service.FinalFrame],
         order: list[int],
-        params: tuple[str, str, float, bool],
+        params: RenderParams,
+        ground_y: int | None,
     ) -> None:
-        background, background_color, zoom, grid = params
         for index in order:
             if self._disposed or token != self._prefetch_token:
                 return
-            key = self._render_key(
-                index,
-                background=background,
-                background_color=background_color,
-                zoom=zoom,
-                grid=grid,
-            )
+            key = self._render_key(index, params)
             with self._render_lock:
                 if key in self._render_cache:
                     continue
             try:
-                data = render_studio_frame(
-                    frames[index].image,
-                    width=PREVIEW_WIDTH,
-                    height=PREVIEW_HEIGHT,
-                    background=background,
-                    background_color=background_color,
-                    zoom=zoom,
-                    grid=grid,
-                )
+                data = self._render_frame(frames, index, params, ground_y)
             except Exception:  # background prefetch must never crash the view
                 logger.exception("Preview prefetch failed for frame %s", index)
                 continue
@@ -1142,6 +1286,8 @@ class AnimationStudioView:
         self._fps_label.value = f"{value} fps"
         if self.controller is not None:
             self.controller.configure(fps=value, now=self._now())
+            self._restart_play_loop()
+        self._update_timeline_info()
         self.app.page.update()
 
     def _on_speed_changed(self, event: ft.Event[ft.Dropdown]) -> None:
@@ -1154,6 +1300,8 @@ class AnimationStudioView:
         self.prefs.speed = speed
         if self.controller is not None:
             self.controller.configure(speed=speed, now=self._now())
+            self._restart_play_loop()
+        self._update_timeline_info()
         self.app.page.update()
 
     def _on_loop_changed(self, event: ft.Event[ft.Checkbox]) -> None:
@@ -1163,6 +1311,12 @@ class AnimationStudioView:
         self.prefs.loop = loop
         if self.controller is not None:
             self.controller.configure(loop=loop, now=self._now())
+            self._restart_play_loop()
+            if self.prefs.onion_skin > 0:
+                # Ghost wrap-around at the ends depends on looping.
+                self._refresh_render()
+        self._update_timeline_info()
+        self._update_playback_buttons()
         self.app.page.update()
 
     def _on_background_changed(self, event: ft.Event[ft.Dropdown]) -> None:
@@ -1219,9 +1373,125 @@ class AnimationStudioView:
             self._start_prefetch()
         self.app.page.update()
 
+    def _refresh_render(self) -> None:
+        self._clear_render_cache()
+        if self.controller is not None:
+            self._display_frame(self.controller.current_frame)
+            self._start_prefetch()
+
+    def _on_pixel_changed(self, event: ft.Event[ft.Checkbox]) -> None:
+        if self.prefs is None:
+            return
+        self.prefs.pixel_perfect = bool(event.control.value)
+        self._refresh_render()
+        self.app.page.update()
+
+    def _on_onion_changed(self, event: ft.Event[ft.Dropdown]) -> None:
+        if self.prefs is None or not event.control.value:
+            return
+        try:
+            depth = int(event.control.value)
+        except ValueError:
+            return
+        self.prefs.onion_skin = max(0, min(MAX_ONION_SKIN, depth))
+        self.onion_legend.visible = self.prefs.onion_skin > 0
+        self._refresh_render()
+        self.app.page.update()
+
+    def _on_ground_changed(self, event: ft.Event[ft.Checkbox]) -> None:
+        if self.prefs is None:
+            return
+        self.prefs.ground_line = bool(event.control.value)
+        self._refresh_render()
+        self.app.page.update()
+
+    # -------------------------------------------------------------- keyboard
+
+    def _on_text_focus(self, _event: object = None) -> None:
+        self._text_input_focused = True
+
+    def _on_text_blur(self, _event: object = None) -> None:
+        self._text_input_focused = False
+
+    def _install_keyboard(self) -> None:
+        if self._keyboard_installed or self._disposed:
+            return
+        page = self.app.page
+        self._previous_keyboard_handler = page.on_keyboard_event
+        page.on_keyboard_event = self._on_keyboard
+        self._keyboard_installed = True
+
+    def _uninstall_keyboard(self) -> None:
+        if not self._keyboard_installed:
+            return
+        self._keyboard_installed = False
+        try:
+            page = self.app.page
+            if page.on_keyboard_event == self._on_keyboard:
+                page.on_keyboard_event = self._previous_keyboard_handler
+        except Exception:  # cleanup must never raise
+            logger.debug("Could not restore keyboard handler", exc_info=True)
+
+    def _dialog_open(self) -> bool:
+        try:
+            dialogs = self.app.page._dialogs.controls  # noqa: SLF001 - Flet 1.x
+        except AttributeError:
+            return False
+        return any(getattr(dialog, "open", False) for dialog in dialogs)
+
+    def _on_keyboard(self, event: ft.KeyboardEvent) -> None:
+        if (
+            self._disposed
+            or self.controller is None
+            or self.prefs is None
+            or self._text_input_focused
+            or self._dialog_open()
+        ):
+            return
+        action = shortcut_action(
+            event.key,
+            shift=event.shift,
+            ctrl=event.ctrl,
+            alt=event.alt,
+            meta=event.meta,
+        )
+        if action is None:
+            return
+        if action == "toggle_play":
+            if self.controller.is_playing:
+                self._on_pause()
+            else:
+                self._on_play()
+        elif action == "previous":
+            self._step(-10 if event.shift else -1)
+        elif action == "next":
+            self._step(10 if event.shift else 1)
+        elif action == "first":
+            self._jump_to(0)
+        elif action == "last":
+            self._jump_to(self.controller.frame_count - 1)
+        elif action == "onion":
+            depth = 0 if self.prefs.onion_skin else 1
+            self.prefs.onion_skin = depth
+            self.onion_dropdown.value = str(depth)
+            self.onion_legend.visible = depth > 0
+            self._refresh_render()
+            self.app.page.update()
+        elif action == "ground":
+            self.prefs.ground_line = not self.prefs.ground_line
+            self.ground_checkbox.value = self.prefs.ground_line
+            self._refresh_render()
+            self.app.page.update()
+        elif action == "pixel":
+            self.prefs.pixel_perfect = not self.prefs.pixel_perfect
+            self.pixel_checkbox.value = self.prefs.pixel_perfect
+            self._refresh_render()
+            self.app.page.update()
+
     # --------------------------------------------------------------- lifecycle
 
     def dispose(self) -> None:
+        self._uninstall_keyboard()
         self._disposed = True
         self._load_token += 1
         self._play_token += 1

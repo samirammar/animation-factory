@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -76,18 +77,10 @@ def _draw_dashed_rectangle(
         y += dash * 2
 
 
-def render_studio_frame(
-    image: Image.Image,
-    *,
-    width: int = 760,
-    height: int = 460,
-    background: str = "checker",
-    background_color: str = "#1B2430",
-    zoom: float = 1.0,
-    grid: bool = False,
-) -> bytes:
-    """Render a Studio preview frame on a checkerboard or solid background."""
-    rgba = image.convert("RGBA")
+@lru_cache(maxsize=8)
+def _studio_background_template(
+    width: int, height: int, background: str, background_color: str
+) -> Image.Image:
     canvas = Image.new("RGBA", (width, height), _CHECKER_DARK)
     draw = ImageDraw.Draw(canvas)
     if background == "color":
@@ -104,6 +97,24 @@ def render_studio_frame(
                     draw.rectangle(
                         [x, y, x + cell - 1, y + cell - 1], fill=_CHECKER_LIGHT
                     )
+    return canvas
+
+
+def render_studio_frame(
+    image: Image.Image,
+    *,
+    width: int = 760,
+    height: int = 460,
+    background: str = "checker",
+    background_color: str = "#1B2430",
+    zoom: float = 1.0,
+    grid: bool = False,
+) -> bytes:
+    """Render a Studio preview frame on a checkerboard or solid background."""
+    rgba = image.convert("RGBA")
+    canvas = _studio_background_template(
+        width, height, background, background_color
+    ).copy()
 
     margin = 16
     fit = min((width - margin * 2) / rgba.width, (height - margin * 2) / rgba.height)

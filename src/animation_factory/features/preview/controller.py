@@ -125,6 +125,19 @@ class PreviewController:
             return self._sequence[index % length]
         return self._sequence[min(length - 1, max(0, index))]
 
+    def time_to_next_frame(self, now: float) -> float | None:
+        """Seconds until the visible frame changes, or ``None`` when not playing.
+
+        Sleepers must wait for this deadline instead of polling on a fixed
+        interval: polling couples the frame cadence to UI update cost and makes
+        displayed frames alternate between too short and too long.
+        """
+        if self._anchor_time is None or not self._sequence:
+            return None
+        cursor = self._cursor_at(now)
+        boundary = float(math.floor(cursor) + 1)
+        return max(0.0, (boundary - cursor) / self.rate)
+
     def update(self, now: float) -> int:
         """Advance state to ``now``; non-loop playback stops on the last frame."""
         if not self._sequence:

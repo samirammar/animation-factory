@@ -44,6 +44,7 @@ PREVIEW_HEIGHT = 460
 PANEL_HEIGHT = 470
 TIMELINE_THUMB_SIZE = 70
 MAX_RENDER_CACHE = 96
+MAX_PREFETCH_FRAMES = 384
 
 SPEED_OPTIONS: tuple[tuple[float, str], ...] = (
     (0.25, "0.25×"),
@@ -84,6 +85,10 @@ class AnimationStudioView:
         self._load_cancel: threading.Event | None = None
         self._play_token = 0
         self._render_cache: dict[tuple[object, ...], bytes] = {}
+        self._render_lock = threading.Lock()
+        self._render_limit = MAX_RENDER_CACHE
+        self._prefetch_token = 0
+        self._preview_image: ft.Image | None = None
         self._timeline_cards: dict[int, ft.Container] = {}
         self._highlighted = -1
         self._preview_host = ft.Container(
@@ -357,7 +362,12 @@ class AnimationStudioView:
         try:
             self.prefs = self.app.get_preview_preferences(character.id, animation.id)
         except ProjectError:
-            self.prefs = PreviewPreferences(fps=animation.fps, loop=animation.loop)
+            self.prefs = PreviewPreferences(
+                fps=animation.fps,
+                loop=animation.loop,
+                animation_fps=animation.fps,
+                animation_loop=animation.loop,
+            )
         self._update_approval_badge(character, animation)
         self._build_controls()
         self.export_video_button = secondary_button(
@@ -723,7 +733,11 @@ class AnimationStudioView:
             direction=self.animation.playback_direction,
         )
         self.controller.set_current_frame(prefs.frame_index)
-        self._render_cache.clear()
+        self._preview_image = None
+        self._render_limit = max(
+            MAX_RENDER_CACHE, min(len(self.frames), MAX_PREFETCH_FRAMES)
+        )
+        self._clear_render_cache()
         if result.used_stage_outputs:
             self._set_badge(
                 self._source_badge,
@@ -742,6 +756,7 @@ class AnimationStudioView:
         self._warning_text.visible = bool(result.warnings)
         self._build_timeline()
         self._display_frame(self.controller.current_frame)
+        self._start_prefetch()
         self._update_playback_buttons()
         self.app.page.update()
 
@@ -757,6 +772,8 @@ class AnimationStudioView:
         self._loading = False
         self.frames = None
         self.controller = None
+        self._preview_image = None
+        self._prefetch_token += 1
         self._set_badge(
             self._source_badge, "Preview unavailable", COLORS.error, COLORS.error_soft
         )
@@ -854,6 +871,30 @@ class AnimationStudioView:
         self._update_playback_buttons()
         self.app.page.update()
 
+    @staticmethod
+    def _render_key(
+        index: int,
+        *,
+        background: str,
+        background_color: str,
+        zoom: float,
+        grid: bool,
+    ) -> tuple[object, ...]:
+        return (
+            index,
+            background,
+            background_color if background == "color" else "",
+            zoom,
+            grid,
+        )
+
+    def _store_render_locked(
+        self, key: tuple[object, ...], data: bytes
+    ) -> None:
+        if key not in self._render_cache and len(self._render_cache) >= self._render_limit:
+            self._render_cache.pop(next(iter(self._render_cache)))
+        self._render_cache[key] = data
+
     def _display_frame(self, index: int) -> None:
         if not self.frames or self.prefs is None or self.controller is None:
             return
@@ -861,14 +902,15 @@ class AnimationStudioView:
         index = max(0, min(count - 1, index))
         prefs = self.prefs
         prefs.frame_index = index
-        key = (
+        key = self._render_key(
             index,
-            prefs.background,
-            prefs.background_color if prefs.background == "color" else "",
-            prefs.zoom,
-            prefs.grid,
+            background=prefs.background,
+            background_color=prefs.background_color,
+            zoom=prefs.zoom,
+            grid=prefs.grid,
         )
-        data = self._render_cache.get(key)
+        with self._render_lock:
+            data = self._render_cache.get(key)
         if data is None:
             data = render_studio_frame(
                 self.frames[index].image,
@@ -879,16 +921,24 @@ class AnimationStudioView:
                 zoom=prefs.zoom,
                 grid=prefs.grid,
             )
-            if len(self._render_cache) >= MAX_RENDER_CACHE:
-                self._render_cache.clear()
-            self._render_cache[key] = data
-        self._preview_host.content = ft.Image(
-            src=data,
-            width=PREVIEW_WIDTH,
-            height=PREVIEW_HEIGHT,
-            fit=ft.BoxFit.CONTAIN,
-            border_radius=6,
-        )
+            with self._render_lock:
+                self._store_render_locked(key, data)
+        # Reuse one Image control so Flet only patches its source bytes
+        # instead of recreating the widget (and blanking the preview) per frame.
+        image = self._preview_image
+        if image is None:
+            image = ft.Image(
+                src=data,
+                width=PREVIEW_WIDTH,
+                height=PREVIEW_HEIGHT,
+                fit=ft.BoxFit.CONTAIN,
+                border_radius=6,
+                gapless_playback=True,
+            )
+            self._preview_image = image
+            self._preview_host.content = image
+        else:
+            image.src = data
         self._frame_label.value = f"Frame {index + 1} / {count}"
         if self._highlighted != index:
             old = self._timeline_cards.get(self._highlighted)
@@ -931,6 +981,7 @@ class AnimationStudioView:
         self.app.page.run_task(self._play_loop, token)
 
     async def _play_loop(self, token: int) -> None:
+        loop = asyncio.get_running_loop()
         last_displayed = self.controller.current_frame if self.controller else -1
         while (
             not self._disposed
@@ -938,16 +989,20 @@ class AnimationStudioView:
             and self.controller is not None
             and self.controller.is_playing
         ):
-            now = asyncio.get_running_loop().time()
-            frame = self.controller.update(now)
+            frame = self.controller.update(loop.time())
             if frame != last_displayed:
                 self._display_frame(frame)
                 last_displayed = frame
                 self.app.page.update()
             if not self.controller.is_playing:
                 break
-            rate = max(0.01, self.controller.fps * self.controller.speed)
-            await asyncio.sleep(max(0.004, min(0.05, 1.0 / rate / 2)))
+            # Sleep until the next frame boundary on the controller clock.
+            # Polling on a fixed interval makes the displayed cadence depend on
+            # UI update cost, alternating short and long frame durations.
+            delay = self.controller.time_to_next_frame(loop.time())
+            if delay is None:
+                break
+            await asyncio.sleep(delay)
         if not self._disposed and token == self._play_token:
             self._update_playback_buttons()
             self.app.page.update()
@@ -995,7 +1050,87 @@ class AnimationStudioView:
         return asyncio.get_running_loop().time()
 
     def _clear_render_cache(self) -> None:
-        self._render_cache.clear()
+        self._prefetch_token += 1
+        with self._render_lock:
+            self._render_cache.clear()
+
+    def _prefetch_order(self, frame_count: int) -> list[int]:
+        sequence: list[int]
+        if self.controller is not None and self.controller.sequence:
+            sequence = list(self.controller.sequence)
+            current = self.controller.current_frame
+            start = sequence.index(current) if current in sequence else 0
+            sequence = sequence[start:] + sequence[:start]
+        else:
+            sequence = list(range(frame_count))
+        order: list[int] = []
+        seen: set[int] = set()
+        for index in sequence:
+            if 0 <= index < frame_count and index not in seen:
+                seen.add(index)
+                order.append(index)
+        return order[: self._render_limit]
+
+    def _start_prefetch(self) -> None:
+        if self._disposed or not self.frames or self.prefs is None:
+            return
+        self._prefetch_token += 1
+        token = self._prefetch_token
+        frames = list(self.frames)
+        prefs = self.prefs
+        params = (
+            prefs.background,
+            prefs.background_color,
+            prefs.zoom,
+            prefs.grid,
+        )
+        order = self._prefetch_order(len(frames))
+        thread = threading.Thread(
+            target=self._prefetch_worker,
+            args=(token, frames, order, params),
+            name="studio-preview-prefetch",
+            daemon=True,
+        )
+        thread.start()
+
+    def _prefetch_worker(
+        self,
+        token: int,
+        frames: list[processing_service.FinalFrame],
+        order: list[int],
+        params: tuple[str, str, float, bool],
+    ) -> None:
+        background, background_color, zoom, grid = params
+        for index in order:
+            if self._disposed or token != self._prefetch_token:
+                return
+            key = self._render_key(
+                index,
+                background=background,
+                background_color=background_color,
+                zoom=zoom,
+                grid=grid,
+            )
+            with self._render_lock:
+                if key in self._render_cache:
+                    continue
+            try:
+                data = render_studio_frame(
+                    frames[index].image,
+                    width=PREVIEW_WIDTH,
+                    height=PREVIEW_HEIGHT,
+                    background=background,
+                    background_color=background_color,
+                    zoom=zoom,
+                    grid=grid,
+                )
+            except Exception:  # background prefetch must never crash the view
+                logger.exception("Preview prefetch failed for frame %s", index)
+                continue
+            with self._render_lock:
+                if self._disposed or token != self._prefetch_token:
+                    return
+                self._store_render_locked(key, data)
 
     def _on_fps_slider(self, event: ft.Event[ft.Slider]) -> None:
         if self.prefs is None:
@@ -1038,6 +1173,7 @@ class AnimationStudioView:
         self._clear_render_cache()
         if self.controller is not None:
             self._display_frame(self.controller.current_frame)
+            self._start_prefetch()
         self.app.page.update()
 
     def _on_bg_color_changed(self, _event: object = None) -> None:
@@ -1056,6 +1192,7 @@ class AnimationStudioView:
         self._clear_render_cache()
         if self.controller is not None:
             self._display_frame(self.controller.current_frame)
+            self._start_prefetch()
         self.app.page.update()
 
     def _on_zoom_changed(self, event: ft.Event[ft.Dropdown]) -> None:
@@ -1069,6 +1206,7 @@ class AnimationStudioView:
         self._clear_render_cache()
         if self.controller is not None:
             self._display_frame(self.controller.current_frame)
+            self._start_prefetch()
         self.app.page.update()
 
     def _on_grid_changed(self, event: ft.Event[ft.Checkbox]) -> None:
@@ -1078,6 +1216,7 @@ class AnimationStudioView:
         self._clear_render_cache()
         if self.controller is not None:
             self._display_frame(self.controller.current_frame)
+            self._start_prefetch()
         self.app.page.update()
 
     # --------------------------------------------------------------- lifecycle
@@ -1086,6 +1225,7 @@ class AnimationStudioView:
         self._disposed = True
         self._load_token += 1
         self._play_token += 1
+        self._prefetch_token += 1
         if self._load_cancel is not None:
             self._load_cancel.set()
             self._load_cancel = None

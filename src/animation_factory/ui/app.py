@@ -603,8 +603,15 @@ class FactoryApp:
         key = f"{project.id}:{character_id}:{animation_id}"
         preferences = self.preview_preferences.get(key)
         if preferences is None:
-            preferences = PreviewPreferences(fps=animation.fps, loop=animation.loop)
+            preferences = PreviewPreferences(
+                fps=animation.fps,
+                loop=animation.loop,
+                animation_fps=animation.fps,
+                animation_loop=animation.loop,
+            )
             self.preview_preferences[key] = preferences
+        else:
+            preferences.sync_animation(fps=animation.fps, loop=animation.loop)
         return preferences
 
     def get_frame_editor_session(

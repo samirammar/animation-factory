@@ -4,6 +4,7 @@ import pytest
 
 from animation_factory.core.models import PlaybackDirection
 from animation_factory.features.preview.controller import PreviewController
+from animation_factory.features.preview.state import PreviewPreferences
 
 
 def test_forward_loop_schedule_has_no_drift() -> None:
@@ -182,6 +183,47 @@ def test_finished_state_preserved_when_only_fps_changes() -> None:
     assert controller.update(1.21) == 1
     assert controller.update(1.41) == 1
     assert controller.is_playing is False
+
+
+def test_time_to_next_frame_aligns_sleepers_to_frame_boundaries() -> None:
+    controller = PreviewController(4, fps=10, speed=1.0, loop=True)
+    assert controller.time_to_next_frame(0.0) is None  # not playing yet
+
+    controller.play(100.0)
+    assert controller.time_to_next_frame(100.0) == pytest.approx(0.1)
+    assert controller.time_to_next_frame(100.03) == pytest.approx(0.07)
+    assert controller.time_to_next_frame(100.11) == pytest.approx(0.09)
+
+    controller.configure(speed=2.0, now=100.15)
+    assert controller.time_to_next_frame(100.15) == pytest.approx(0.05)
+
+    # Non-loop playback ends at the cursor boundary after the last frame.
+    once = PreviewController(2, fps=10, loop=False)
+    once.play(0.0)
+    assert once.time_to_next_frame(0.0) == pytest.approx(0.1)
+    assert once.update(0.25) == 1
+    assert once.is_playing is False
+    assert once.time_to_next_frame(0.25) is None
+
+
+def test_preview_preferences_sync_saved_fps_without_clobbering_override() -> None:
+    prefs = PreviewPreferences(
+        fps=12, loop=True, animation_fps=12, animation_loop=True
+    )
+    prefs.fps = 20  # manual preview-only override
+    prefs.sync_animation(fps=12, loop=True)
+    assert prefs.fps == 20
+    assert prefs.loop is True
+
+    prefs.sync_animation(fps=30, loop=False)
+    assert prefs.fps == 30
+    assert prefs.loop is False
+    assert prefs.animation_fps == 30
+    assert prefs.animation_loop is False
+
+    fresh = PreviewPreferences()
+    fresh.sync_animation(fps=24, loop=False)
+    assert fresh.fps == 12  # untouched default until initialized from an animation
 
 
 def test_controller_rejects_invalid_arguments() -> None:

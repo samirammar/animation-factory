@@ -76,6 +76,82 @@ def _draw_dashed_rectangle(
         y += dash * 2
 
 
+def render_studio_frame(
+    image: Image.Image,
+    *,
+    width: int = 760,
+    height: int = 460,
+    background: str = "checker",
+    background_color: str = "#1B2430",
+    zoom: float = 1.0,
+    grid: bool = False,
+) -> bytes:
+    """Render a Studio preview frame on a checkerboard or solid background."""
+    rgba = image.convert("RGBA")
+    canvas = Image.new("RGBA", (width, height), _CHECKER_DARK)
+    draw = ImageDraw.Draw(canvas)
+    if background == "color":
+        try:
+            fill = _hex_to_rgba(background_color)
+        except (ValueError, IndexError):
+            fill = _hex_to_rgba("#1B2430")
+        draw.rectangle([0, 0, width - 1, height - 1], fill=fill)
+    else:
+        cell = max(8, min(width, height) // 22)
+        for y in range(0, height, cell):
+            for x in range(0, width, cell):
+                if ((x // cell) + (y // cell)) % 2 == 0:
+                    draw.rectangle(
+                        [x, y, x + cell - 1, y + cell - 1], fill=_CHECKER_LIGHT
+                    )
+
+    margin = 16
+    fit = min((width - margin * 2) / rgba.width, (height - margin * 2) / rgba.height)
+    scale = fit * max(0.05, zoom)
+    scaled_w = max(1, round(rgba.width * scale))
+    scaled_h = max(1, round(rgba.height * scale))
+    scaled = rgba.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    left = (width - scaled_w) // 2
+    top = (height - scaled_h) // 2
+
+    dest_left = max(0, left)
+    dest_top = max(0, top)
+    right = min(width, left + scaled_w)
+    bottom = min(height, top + scaled_h)
+    if right > dest_left and bottom > dest_top:
+        cropped = scaled.crop(
+            (
+                dest_left - left,
+                dest_top - top,
+                right - left,
+                bottom - top,
+            )
+        )
+        canvas.alpha_composite(cropped, dest=(dest_left, dest_top))
+
+    guide_draw = ImageDraw.Draw(canvas)
+    # Frame bounds marker at 1× fit (visible even when zoomed beyond the panel).
+    guide_draw.rectangle(
+        [dest_left, dest_top, right - 1, bottom - 1],
+        outline=_hex_to_rgba("#4C8DFF", 90),
+        width=1,
+    )
+    if grid:
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        overlay_draw = ImageDraw.Draw(overlay)
+        line_color = _hex_to_rgba("#E7EDF5", 46)
+        step = 32
+        for x in range(0, width + step, step):
+            overlay_draw.line([(x, 0), (x, height - 1)], fill=line_color, width=1)
+        for y in range(0, height + step, step):
+            overlay_draw.line([(0, y), (width - 1, y)], fill=line_color, width=1)
+        canvas.alpha_composite(overlay)
+
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def render_guided_preview(
     image: Image.Image,
     *,

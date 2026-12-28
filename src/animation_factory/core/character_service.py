@@ -23,6 +23,7 @@ from .models import (
     Animation,
     BackgroundRemovalConfig,
     Character,
+    FrameMeta,
     FrameOffset,
     NormalizationConfig,
     PivotConfig,
@@ -330,26 +331,32 @@ def update_animation(
 
 def _clone_animation_frames(
     project: Project, character_id: str, source: Animation, target: Animation
-) -> dict[str, str]:
-    """Copy extracted frames to a duplicate animation; returns old->new frame id map."""
-    base = _require_directory(project) / WORKING_DIR / character_id
+) -> tuple[dict[str, str], dict[str, FrameMeta]]:
+    """Copy extracted frames (and edited blobs) to a duplicate animation.
+
+    Returns the old->new frame id map and the rewritten frame metadata.
+    """
+    project_dir = _require_directory(project)
+    base = project_dir / WORKING_DIR / character_id
     source_dir = base / source.id / "extracted"
     manifest_path = source_dir / "manifest.json"
-    if not manifest_path.is_file():
-        return {}
-
-    try:
-        manifest = read_json(manifest_path)
-    except (OSError, ValueError) as exc:
-        raise ProjectStorageError(
-            f"Could not read frame manifest for '{source.name}': {exc}"
-        ) from exc
-
     entries_by_id: dict[str, dict[str, Any]] = {}
-    if isinstance(manifest, dict) and isinstance(manifest.get("frames"), list):
-        for entry in manifest["frames"]:
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                entries_by_id[entry["id"]] = entry
+    if manifest_path.is_file():
+        try:
+            manifest = read_json(manifest_path)
+        except (OSError, ValueError) as exc:
+            raise ProjectStorageError(
+                f"Could not read frame manifest for '{source.name}': {exc}"
+            ) from exc
+        if isinstance(manifest, dict) and isinstance(manifest.get("frames"), list):
+            for entry in manifest["frames"]:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    entries_by_id[entry["id"]] = entry
+    elif not any(
+        (source.frame_meta.get(frame_id) is not None and source.frame_meta[frame_id].edited_path)
+        for frame_id in source.frames
+    ):
+        return {}, {}
 
     dest_dir = base / target.id / "extracted"
     try:
@@ -357,19 +364,27 @@ def _clone_animation_frames(
     except OSError as exc:
         raise ProjectStorageError(f"Could not prepare frame folder for '{target.name}': {exc}") from exc
 
+    dest_edited_dir = base / target.id / "edited" / "blobs"
     new_entries: list[dict[str, Any]] = []
+    new_order: list[str] = []
     id_map: dict[str, str] = {}
+    cloned_meta: dict[str, FrameMeta] = {}
     used_ids: set[str] = set()
     try:
         for old_id in source.frames:
             entry = entries_by_id.get(old_id)
-            if entry is None:
-                continue
-            old_file = entry.get("file")
-            if not isinstance(old_file, str):
-                continue
-            source_file = source_dir / old_file
-            if not source_file.is_file():
+            source_meta = source.frame_meta.get(old_id)
+            has_edited = source_meta is not None and bool(source_meta.edited_path)
+
+            new_entry: dict[str, Any] | None = None
+            new_file: str | None = None
+            old_file = entry.get("file") if entry is not None else None
+            if isinstance(old_file, str):
+                source_file = source_dir / old_file
+                if source_file.is_file():
+                    new_entry = dict(entry or {})
+                    new_file = old_file
+            if new_entry is None and not has_edited:
                 continue
 
             new_frame_id = new_id()
@@ -377,22 +392,87 @@ def _clone_animation_frames(
                 new_frame_id = new_id()
             used_ids.add(new_frame_id)
 
-            position = len(new_entries)
-            while (dest_dir / f"frame_{position:04d}.png").exists():
-                position += 1
-            new_file = f"frame_{position:04d}.png"
-            shutil.copy2(source_file, dest_dir / new_file)
+            if new_entry is not None and new_file is not None:
+                position = len(new_entries)
+                while (dest_dir / f"frame_{position:04d}.png").exists():
+                    position += 1
+                copied_name = f"frame_{position:04d}.png"
+                shutil.copy2(source_dir / new_file, dest_dir / copied_name)
+                duplicate_old = new_entry.get("duplicate_of")
+                new_entry.update(
+                    id=new_frame_id,
+                    file=copied_name,
+                    index=len(new_entries),
+                    duplicate_of=(
+                        id_map.get(duplicate_old)
+                        if isinstance(duplicate_old, str)
+                        else None
+                    ),
+                )
+                new_entries.append(new_entry)
+                new_file = copied_name
 
+            edited_relative: str | None = None
+            if has_edited and source_meta is not None and source_meta.edited_path:
+                src_edited = project_dir / source_meta.edited_path
+                if not src_edited.is_file():
+                    raise ProjectStorageError(
+                        f"Edited frame blob is missing for '{source.name}': "
+                        f"{source_meta.edited_path}"
+                    )
+                try:
+                    dest_edited_dir.mkdir(parents=True, exist_ok=True)
+                    dest_blob = dest_edited_dir / src_edited.name
+                    if not dest_blob.exists():
+                        shutil.copy2(src_edited, dest_blob)
+                except OSError as exc:
+                    raise ProjectStorageError(
+                        f"Could not copy edited frame for '{source.name}': {exc}"
+                    ) from exc
+                edited_relative = (
+                    f"{WORKING_DIR}/{character_id}/{target.id}/edited/blobs/{src_edited.name}"
+                )
+
+            entry_source = entry.get("source_file") if entry is not None else None
+            entry_width = entry.get("width") if entry is not None else None
+            entry_height = entry.get("height") if entry is not None else None
+            try:
+                cloned_meta[new_frame_id] = FrameMeta(
+                    source_path=(
+                        source_meta.source_path
+                        if source_meta is not None and source_meta.source_path
+                        else entry_source if isinstance(entry_source, str) else None
+                    ),
+                    extracted_path=(
+                        f"{WORKING_DIR}/{character_id}/{target.id}/extracted/{new_file}"
+                        if new_file is not None
+                        else None
+                    ),
+                    edited_path=edited_relative,
+                    width=(
+                        source_meta.width
+                        if source_meta is not None and source_meta.width is not None
+                        else entry_width
+                        if isinstance(entry_width, int) and not isinstance(entry_width, bool)
+                        else None
+                    ),
+                    height=(
+                        source_meta.height
+                        if source_meta is not None and source_meta.height is not None
+                        else entry_height
+                        if isinstance(entry_height, int) and not isinstance(entry_height, bool)
+                        else None
+                    ),
+                    pivot_override=(
+                        source_meta.pivot_override.model_copy(deep=True)
+                        if source_meta is not None and source_meta.pivot_override is not None
+                        else None
+                    ),
+                )
+            except ValidationError as exc:
+                raise _model_error(exc) from exc
             id_map[old_id] = new_frame_id
-            new_entry = dict(entry)
-            duplicate_old = entry.get("duplicate_of")
-            new_entry.update(
-                id=new_frame_id,
-                file=new_file,
-                index=len(new_entries),
-                duplicate_of=id_map.get(duplicate_old) if isinstance(duplicate_old, str) else None,
-            )
-            new_entries.append(new_entry)
+            new_order.append(new_frame_id)
 
         if new_entries:
             atomic_write_json(
@@ -405,17 +485,18 @@ def _clone_animation_frames(
                     "frames": new_entries,
                 },
             )
-            target.frames = [entry["id"] for entry in new_entries]
         else:
             shutil.rmtree(dest_dir, ignore_errors=True)
+        if new_order:
+            target.frames = new_order
     except BaseException as exc:
-        shutil.rmtree(dest_dir, ignore_errors=True)
+        shutil.rmtree(base / target.id, ignore_errors=True)
         if isinstance(exc, (OSError, ValueError)):
             raise ProjectStorageError(
                 f"Could not copy frames for animation '{source.name}': {exc}"
             ) from exc
         raise
-    return id_map
+    return id_map, cloned_meta
 
 
 def duplicate_animation(
@@ -455,14 +536,19 @@ def duplicate_animation(
 
     processing = source.processing.model_copy(deep=True)
     id_map: dict[str, str] = {}
+    cloned_meta: dict[str, FrameMeta] = {}
     if source.frames:
-        id_map = _clone_animation_frames(project, character.id, source, duplicate)
+        id_map, cloned_meta = _clone_animation_frames(
+            project, character.id, source, duplicate
+        )
     processing.alignment.frame_offsets = {
         id_map[old_id]: offset
         for old_id, offset in processing.alignment.frame_offsets.items()
         if old_id in id_map
     }
     duplicate.processing = processing
+    if cloned_meta:
+        duplicate.frame_meta = cloned_meta
 
     character.animations = [*character.animations, duplicate]
     character.updated_at = utcnow()

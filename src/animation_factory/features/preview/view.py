@@ -1,0 +1,1037 @@
+"""Animation Studio: real-time preview of final processed frames."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+from functools import partial
+from typing import TYPE_CHECKING
+
+import flet as ft
+
+from ...core import processing_service
+from ...core.models import Animation, Character, normalize_hex_color
+from ...core.project_manager import ProjectError
+from ...processing.errors import ProcessingCancelled, ProcessingError
+from ...ui.components.primitives import (
+    badge,
+    card,
+    card_header,
+    divider,
+    empty_state,
+    icon_button,
+    page_header,
+    primary_button,
+    secondary_button,
+    styled_dropdown,
+    styled_text_field,
+)
+from ...ui.components.thumbnails import render_studio_frame, render_thumbnail
+from ...ui.theme import COLORS
+from .controller import PreviewController
+from .state import PreviewPreferences
+
+if TYPE_CHECKING:
+    from ...ui.app import FactoryApp
+
+logger = logging.getLogger(__name__)
+
+PREVIEW_WIDTH = 760
+PREVIEW_HEIGHT = 460
+PANEL_HEIGHT = 470
+TIMELINE_THUMB_SIZE = 70
+MAX_RENDER_CACHE = 96
+
+SPEED_OPTIONS: tuple[tuple[float, str], ...] = (
+    (0.25, "0.25×"),
+    (0.5, "0.5×"),
+    (0.75, "0.75×"),
+    (1.0, "1×"),
+    (1.25, "1.25×"),
+    (1.5, "1.5×"),
+    (2.0, "2×"),
+)
+ZOOM_OPTIONS: tuple[tuple[float, str], ...] = (
+    (0.5, "50%"),
+    (0.75, "75%"),
+    (1.0, "100%"),
+    (1.5, "150%"),
+    (2.0, "200%"),
+    (3.0, "300%"),
+)
+
+
+def _option_key(value: float) -> str:
+    return f"{value:g}"
+
+
+class AnimationStudioView:
+    """Stateful controller for the Animation Studio section."""
+
+    def __init__(self, app: "FactoryApp") -> None:
+        self.app = app
+        self.project = app.current_project
+        self.character: Character | None = None
+        self.animation: Animation | None = None
+        self.prefs: PreviewPreferences | None = None
+        self.frames: list[processing_service.FinalFrame] | None = None
+        self.controller: PreviewController | None = None
+        self._disposed = False
+        self._load_token = 0
+        self._load_cancel: threading.Event | None = None
+        self._play_token = 0
+        self._render_cache: dict[tuple[object, ...], bytes] = {}
+        self._timeline_cards: dict[int, ft.Container] = {}
+        self._highlighted = -1
+        self._preview_host = ft.Container(
+            height=PANEL_HEIGHT,
+            alignment=ft.Alignment.CENTER,
+            bgcolor=COLORS.surface_alt,
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=10,
+            content=self._placeholder("Loading frames…"),
+        )
+        self._frame_label = ft.Text(
+            "Frame 0 / 0", size=12, weight=ft.FontWeight.W_600, color=COLORS.text
+        )
+        self._timeline_info = ft.Text("", size=12, color=COLORS.text_muted)
+        self._warning_text = ft.Text(
+            "", size=11, color=COLORS.warning, visible=False, max_lines=3
+        )
+        self._source_badge = badge(
+            "Loading…", color=COLORS.text_muted, bgcolor=COLORS.surface_alt
+        )
+        self._timeline_host = ft.Container(
+            height=118, content=self._placeholder("Timeline appears once frames load.")
+        )
+        self._loading = False
+
+    # ------------------------------------------------------------------ build
+
+    @staticmethod
+    def _placeholder(message: str, *, color: str = COLORS.text_muted) -> ft.Control:
+        return ft.Container(
+            padding=18,
+            alignment=ft.Alignment.CENTER,
+            content=ft.Text(
+                message,
+                size=12,
+                color=color,
+                text_align=ft.TextAlign.CENTER,
+            ),
+        )
+
+    def _resolve_selection(self) -> tuple[Character | None, Animation | None]:
+        project = self.project
+        if project is None or not project.characters:
+            return None, None
+        character = next(
+            (
+                item
+                for item in project.characters
+                if item.id == self.app.selected_character_id
+            ),
+            project.characters[0],
+        )
+        if self.app.selected_character_id != character.id:
+            self.app.selected_character_id = character.id
+            self.app.selected_animation_id = None
+        if not character.animations:
+            return character, None
+        animation = next(
+            (
+                item
+                for item in character.animations
+                if item.id == self.app.selected_animation_id
+            ),
+            character.animations[0],
+        )
+        if self.app.selected_animation_id != animation.id:
+            self.app.selected_animation_id = animation.id
+        return character, animation
+
+    def _build_selectors(
+        self, character: Character, animation: Animation | None
+    ) -> ft.Control:
+        characters = self.project.characters if self.project is not None else []
+        char_dropdown = styled_dropdown(
+            label="Character",
+            value=character.id,
+            options=[
+                ft.DropdownOption(key=item.id, text=item.name)
+                for item in characters
+            ],
+            on_select=self._on_character_select,
+            expand=True,
+        )
+        anim_dropdown = styled_dropdown(
+            label="Animation",
+            value=animation.id if animation is not None else None,
+            options=[
+                ft.DropdownOption(
+                    key=item.id,
+                    text=f"{item.name} · {len(item.frames)} frame{'s' if len(item.frames) != 1 else ''}",
+                )
+                for item in character.animations
+            ],
+            on_select=self._on_animation_select,
+            expand=True,
+            hint_text="No animations yet",
+        )
+        meta_controls: list[ft.Control] = []
+        if animation is not None:
+            meta_controls = [
+                badge(
+                    f"{animation.fps} FPS · {'Loop' if animation.loop else 'Play once'}",
+                    color=COLORS.info,
+                    bgcolor=COLORS.info_soft,
+                ),
+                badge(
+                    f"Direction: {animation.playback_direction.label}",
+                    color=COLORS.purple,
+                    bgcolor=COLORS.purple_soft,
+                ),
+                badge(
+                    f"{len(animation.frames)} frame{'s' if len(animation.frames) != 1 else ''}",
+                    color=COLORS.success if animation.frames else COLORS.text_muted,
+                    bgcolor=COLORS.success_soft if animation.frames else COLORS.surface_alt,
+                ),
+            ]
+        return card(
+            ft.Column(
+                controls=[
+                    ft.Row(controls=[char_dropdown, anim_dropdown], spacing=10),
+                    ft.Row(controls=meta_controls, spacing=6, wrap=False),
+                ],
+                spacing=10,
+                tight=True,
+            ),
+            padding=14,
+        )
+
+    def build(self) -> ft.Control:
+        header = page_header(
+            "Animation Studio",
+            "Preview the animation using the same processed frames that will be exported.",
+        )
+        project = self.project
+        if project is None:
+            return ft.Column(
+                controls=[
+                    header,
+                    card(
+                        empty_state(
+                            icon=ft.Icons.MOVIE_OUTLINED,
+                            title="No project open",
+                            message="Create or open a project to preview animations.",
+                            actions=[
+                                primary_button(
+                                    "New Project",
+                                    icon=ft.Icons.ADD,
+                                    on_click=self.app.request_new_project,
+                                ),
+                                secondary_button(
+                                    "Open Project",
+                                    icon=ft.Icons.FOLDER_OPEN_OUTLINED,
+                                    on_click=self.app.request_open_project,
+                                ),
+                            ],
+                        ),
+                        padding=24,
+                    ),
+                ],
+                spacing=18,
+                tight=True,
+            )
+        character, animation = self._resolve_selection()
+        if character is None:
+            return ft.Column(
+                controls=[
+                    header,
+                    card(
+                        empty_state(
+                            icon=ft.Icons.GROUPS_OUTLINED,
+                            title="No characters yet",
+                            message=(
+                                "Create a character and import an animation in Characters "
+                                "before opening the Animation Studio."
+                            ),
+                            actions=[
+                                primary_button(
+                                    "New Character",
+                                    icon=ft.Icons.ADD,
+                                    on_click=self.app.request_new_character,
+                                ),
+                                secondary_button(
+                                    "Go to Characters",
+                                    icon=ft.Icons.GROUPS_OUTLINED,
+                                    on_click=self._go_characters,
+                                ),
+                            ],
+                        ),
+                        padding=24,
+                    ),
+                ],
+                spacing=18,
+                tight=True,
+            )
+        self.character = character
+        self.animation = animation
+        selectors = self._build_selectors(character, animation)
+        if animation is None:
+            return ft.Column(
+                controls=[
+                    header,
+                    selectors,
+                    card(
+                        empty_state(
+                            icon=ft.Icons.ANIMATION_OUTLINED,
+                            title="No animations yet",
+                            message=(
+                                "Create an animation or import frames to start previewing."
+                            ),
+                            actions=[
+                                primary_button(
+                                    "New Animation",
+                                    icon=ft.Icons.ADD,
+                                    on_click=partial(
+                                        self.app.request_new_animation, character.id
+                                    ),
+                                ),
+                                secondary_button(
+                                    "Go to Characters",
+                                    icon=ft.Icons.GROUPS_OUTLINED,
+                                    on_click=self._go_characters,
+                                ),
+                            ],
+                        ),
+                        padding=24,
+                    ),
+                ],
+                spacing=16,
+                tight=True,
+            )
+        if not animation.frames:
+            return ft.Column(
+                controls=[
+                    header,
+                    selectors,
+                    card(
+                        empty_state(
+                            icon=ft.Icons.MOVIE_OUTLINED,
+                            title="No frames to preview",
+                            message=(
+                                f"'{animation.name}' has no extracted frames yet. Import a "
+                                "sprite sheet or individual frame images first."
+                            ),
+                            actions=[
+                                primary_button(
+                                    "Import Frames",
+                                    icon=ft.Icons.FILE_UPLOAD_OUTLINED,
+                                    on_click=partial(
+                                        self.app.request_import_frames,
+                                        character.id,
+                                        animation.id,
+                                    ),
+                                ),
+                                secondary_button(
+                                    "Go to Characters",
+                                    icon=ft.Icons.GROUPS_OUTLINED,
+                                    on_click=self._go_characters,
+                                ),
+                            ],
+                        ),
+                        padding=24,
+                    ),
+                ],
+                spacing=16,
+                tight=True,
+            )
+
+        try:
+            self.prefs = self.app.get_preview_preferences(character.id, animation.id)
+        except ProjectError:
+            self.prefs = PreviewPreferences(fps=animation.fps, loop=animation.loop)
+        self._build_controls()
+        preview_card = card(
+            ft.Column(
+                controls=[
+                    card_header(
+                        "Preview",
+                        "Final export-equivalent frames · zoom and guides are preview-only.",
+                        trailing=self._source_badge,
+                    ),
+                    self._preview_host,
+                    self._warning_text,
+                ],
+                spacing=10,
+                tight=True,
+            ),
+            padding=14,
+            expand=True,
+        )
+        controls_card = self._build_controls_card()
+        timeline_card = card(
+            ft.Column(
+                controls=[
+                    card_header(
+                        "Timeline",
+                        "Click a frame to pause and inspect it.",
+                        trailing=self._timeline_info,
+                    ),
+                    self._timeline_host,
+                ],
+                spacing=8,
+                tight=True,
+            ),
+            padding=14,
+        )
+        root = ft.Column(
+            controls=[
+                header,
+                selectors,
+                ft.Row(
+                    controls=[preview_card, controls_card],
+                    spacing=16,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
+                timeline_card,
+            ],
+            spacing=16,
+            tight=True,
+        )
+        self._schedule_load()
+        return root
+
+    def _build_controls(self) -> None:
+        assert self.animation is not None and self.prefs is not None
+        prefs = self.prefs
+        self.play_button = primary_button(
+            "Play",
+            icon=ft.Icons.PLAY_ARROW,
+            on_click=self._on_play,
+            disabled=True,
+        )
+        self.pause_button = secondary_button(
+            "Pause",
+            icon=ft.Icons.PAUSE,
+            on_click=self._on_pause,
+            disabled=True,
+        )
+        self.stop_button = secondary_button(
+            "Stop",
+            icon=ft.Icons.STOP,
+            on_click=self._on_stop,
+            disabled=True,
+        )
+        self.prev_button = icon_button(
+            ft.Icons.SKIP_PREVIOUS,
+            tooltip="Previous frame",
+            on_click=self._on_previous,
+            disabled=True,
+        )
+        self.next_button = icon_button(
+            ft.Icons.SKIP_NEXT,
+            tooltip="Next frame",
+            on_click=self._on_next,
+            disabled=True,
+        )
+        self._fps_label = ft.Text(
+            f"{prefs.fps} fps",
+            size=12,
+            weight=ft.FontWeight.W_600,
+            color=COLORS.text,
+        )
+        self.fps_slider = ft.Slider(
+            min=1,
+            max=120,
+            divisions=119,
+            value=float(prefs.fps),
+            label="{value}",
+            active_color=COLORS.accent,
+            inactive_color=COLORS.border_strong,
+            on_change=self._on_fps_slider,
+        )
+        speed_key = next(
+            (
+                _option_key(value)
+                for value, _label in SPEED_OPTIONS
+                if abs(value - prefs.speed) < 1e-6
+            ),
+            _option_key(1.0),
+        )
+        self.speed_dropdown = styled_dropdown(
+            label="Playback speed",
+            value=speed_key,
+            options=[
+                ft.DropdownOption(key=_option_key(value), text=label)
+                for value, label in SPEED_OPTIONS
+            ],
+            on_select=self._on_speed_changed,
+        )
+        self.loop_checkbox = ft.Checkbox(
+            label="Loop preview",
+            value=prefs.loop,
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=12, color=COLORS.text),
+            on_change=self._on_loop_changed,
+        )
+        self.background_dropdown = styled_dropdown(
+            label="Background",
+            value=prefs.background,
+            options=[
+                ft.DropdownOption(
+                    key="checker", text="Transparent checkerboard"
+                ),
+                ft.DropdownOption(key="color", text="Solid colour"),
+            ],
+            on_select=self._on_background_changed,
+        )
+        self.bg_color_field = styled_text_field(
+            label="Background color",
+            value=prefs.background_color,
+            on_change=self._on_bg_color_changed,
+            expand=True,
+        )
+        self.bg_swatch = ft.Container(
+            width=32,
+            height=44,
+            bgcolor=prefs.background_color,
+            border=ft.Border.all(1, COLORS.border_strong),
+            border_radius=8,
+        )
+        self.bg_color_row = ft.Row(
+            controls=[self.bg_color_field, self.bg_swatch],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            visible=prefs.background == "color",
+        )
+        zoom_key = next(
+            (
+                _option_key(value)
+                for value, _label in ZOOM_OPTIONS
+                if abs(value - prefs.zoom) < 1e-6
+            ),
+            _option_key(1.0),
+        )
+        self.zoom_dropdown = styled_dropdown(
+            label="Zoom",
+            value=zoom_key,
+            options=[
+                ft.DropdownOption(key=_option_key(value), text=label)
+                for value, label in ZOOM_OPTIONS
+            ],
+            on_select=self._on_zoom_changed,
+        )
+        self.grid_checkbox = ft.Checkbox(
+            label="Grid overlay",
+            value=prefs.grid,
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=12, color=COLORS.text),
+            on_change=self._on_grid_changed,
+        )
+
+    def _build_controls_card(self) -> ft.Control:
+        assert self.animation is not None and self.prefs is not None
+        return card(
+            ft.Column(
+                controls=[
+                    card_header(
+                        "Playback",
+                        "Preview-only settings; the animation's saved FPS, loop, and "
+                        "direction stay unchanged.",
+                    ),
+                    ft.Row(
+                        controls=[self.play_button, self.pause_button, self.stop_button],
+                        spacing=6,
+                    ),
+                    ft.Row(
+                        controls=[
+                            self.prev_button,
+                            ft.Container(content=self._frame_label, expand=True, alignment=ft.Alignment.CENTER),
+                            self.next_button,
+                        ],
+                        spacing=4,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    divider(),
+                    ft.Row(
+                        controls=[
+                            ft.Text("FPS", size=12, color=COLORS.text_muted),
+                            ft.Container(expand=True),
+                            self._fps_label,
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self.fps_slider,
+                    self.speed_dropdown,
+                    self.loop_checkbox,
+                    divider(),
+                    self.background_dropdown,
+                    self.bg_color_row,
+                    divider(),
+                    self.zoom_dropdown,
+                    self.grid_checkbox,
+                    ft.Text(
+                        f"Animation direction: {self.animation.playback_direction.label}",
+                        size=11,
+                        color=COLORS.text_dim,
+                    ),
+                ],
+                spacing=8,
+                tight=True,
+            ),
+            padding=14,
+            width=342,
+        )
+
+    # ------------------------------------------------------------ selection UI
+
+    def _go_characters(self, _event: object = None) -> None:
+        self.app.navigate("characters")
+
+    def _on_character_select(self, event: ft.Event[ft.Dropdown]) -> None:
+        value = event.control.value
+        if not value:
+            return
+        if value == self.app.selected_character_id:
+            return
+        self.app.selected_character_id = value
+        self.app.selected_animation_id = None
+        self.app.refresh()
+
+    def _on_animation_select(self, event: ft.Event[ft.Dropdown]) -> None:
+        value = event.control.value
+        if not value or value == self.app.selected_animation_id:
+            return
+        self.app.selected_animation_id = value
+        self.app.refresh()
+
+    # --------------------------------------------------------------- loading
+
+    def _schedule_load(self) -> None:
+        if self._disposed or self.project is None or self.character is None or self.animation is None:
+            return
+        if self._load_cancel is not None:
+            self._load_cancel.set()
+        self._load_token += 1
+        token = self._load_token
+        cancel = threading.Event()
+        self._load_cancel = cancel
+        self._loading = True
+        self.app.page.run_task(self._load_frames_task, token, cancel)
+
+    async def _load_frames_task(
+        self, token: int, cancel: threading.Event
+    ) -> None:
+        try:
+            result = await asyncio.to_thread(
+                processing_service.load_final_frames,
+                self.project,
+                self.character.id,
+                self.animation.id,
+                cancel_event=cancel,
+            )
+        except ProcessingCancelled:
+            return
+        except (ProjectError, ProcessingError, ValueError) as exc:
+            if self._disposed or token != self._load_token:
+                return
+            self._handle_load_error(str(exc))
+            return
+        except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Animation Studio frame load failed")
+            if self._disposed or token != self._load_token:
+                return
+            self._handle_load_error(f"Unexpected preview error: {exc}")
+            return
+        if self._disposed or token != self._load_token:
+            return
+        self._loading = False
+        self.frames = result.frames
+        prefs = self.prefs
+        assert prefs is not None
+        if not self.frames:
+            self._handle_load_error("This animation has no frames to preview.")
+            return
+        prefs.frame_index = max(0, min(prefs.frame_index, len(self.frames) - 1))
+        self.controller = PreviewController(
+            len(self.frames),
+            fps=prefs.fps,
+            speed=prefs.speed,
+            loop=prefs.loop,
+            direction=self.animation.playback_direction,
+        )
+        self.controller.set_current_frame(prefs.frame_index)
+        self._render_cache.clear()
+        if result.used_stage_outputs:
+            self._set_badge(
+                self._source_badge,
+                "Saved stage outputs",
+                COLORS.success,
+                COLORS.success_soft,
+            )
+        else:
+            self._set_badge(
+                self._source_badge,
+                "Live preview — run stages to save",
+                COLORS.warning,
+                COLORS.warning_soft,
+            )
+        self._warning_text.value = " ".join(result.warnings)
+        self._warning_text.visible = bool(result.warnings)
+        self._build_timeline()
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    @staticmethod
+    def _set_badge(
+        control: ft.Container, text: str, color: str, bgcolor: str
+    ) -> None:
+        control.content.value = text
+        control.content.color = color
+        control.bgcolor = bgcolor
+
+    def _handle_load_error(self, message: str) -> None:
+        self._loading = False
+        self.frames = None
+        self.controller = None
+        self._set_badge(
+            self._source_badge, "Preview unavailable", COLORS.error, COLORS.error_soft
+        )
+        self._warning_text.visible = False
+        self._preview_host.content = ft.Column(
+            controls=[
+                ft.Icon(ft.Icons.ERROR_OUTLINE, color=COLORS.error, size=30),
+                ft.Text(
+                    message,
+                    size=12,
+                    color=COLORS.text_muted,
+                    text_align=ft.TextAlign.CENTER,
+                ),
+                secondary_button(
+                    "Retry", icon=ft.Icons.REFRESH, on_click=self._on_retry
+                ),
+            ],
+            spacing=10,
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        self._timeline_cards = {}
+        self._highlighted = -1
+        self._timeline_info.value = "0 frames"
+        self._timeline_host.content = self._placeholder(
+            "Timeline is unavailable until frames load."
+        )
+        self._frame_label.value = "Frame 0 / 0"
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    def _on_retry(self, _event: object = None) -> None:
+        self.app.refresh()
+
+    # --------------------------------------------------------------- timeline
+
+    def _build_timeline(self) -> None:
+        if not self.frames:
+            return
+        cards: list[ft.Control] = []
+        self._timeline_cards = {}
+        self._highlighted = -1
+        for index, frame in enumerate(self.frames):
+            thumb = render_thumbnail(
+                frame.image, size=TIMELINE_THUMB_SIZE, checkerboard=True
+            )
+            tile = ft.Container(
+                width=88,
+                padding=5,
+                bgcolor=COLORS.surface_alt,
+                border=ft.Border.all(1, COLORS.border),
+                border_radius=8,
+                on_click=partial(self._on_timeline_click, index),
+                content=ft.Column(
+                    controls=[
+                        ft.Image(
+                            src=thumb,
+                            width=TIMELINE_THUMB_SIZE,
+                            height=TIMELINE_THUMB_SIZE,
+                            fit=ft.BoxFit.CONTAIN,
+                            border_radius=4,
+                        ),
+                        ft.Text(
+                            f"#{index + 1}",
+                            size=10,
+                            weight=ft.FontWeight.W_600,
+                            color=COLORS.text,
+                        ),
+                    ],
+                    spacing=2,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+            self._timeline_cards[index] = tile
+            cards.append(tile)
+        self._timeline_info.value = (
+            f"{len(self.frames)} frame{'s' if len(self.frames) != 1 else ''}"
+        )
+        self._timeline_host.content = ft.Row(
+            controls=cards,
+            spacing=8,
+            scroll=ft.ScrollMode.AUTO,
+        )
+
+    def _on_timeline_click(self, index: int, _event: object = None) -> None:
+        if self.controller is None or self._disposed:
+            return
+        now = asyncio.get_running_loop().time()
+        if self.controller.is_playing:
+            self.controller.pause(now)
+        self._play_token += 1
+        self.controller.set_current_frame(index)
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    def _display_frame(self, index: int) -> None:
+        if not self.frames or self.prefs is None or self.controller is None:
+            return
+        count = len(self.frames)
+        index = max(0, min(count - 1, index))
+        prefs = self.prefs
+        prefs.frame_index = index
+        key = (
+            index,
+            prefs.background,
+            prefs.background_color if prefs.background == "color" else "",
+            prefs.zoom,
+            prefs.grid,
+        )
+        data = self._render_cache.get(key)
+        if data is None:
+            data = render_studio_frame(
+                self.frames[index].image,
+                width=PREVIEW_WIDTH,
+                height=PREVIEW_HEIGHT,
+                background=prefs.background,
+                background_color=prefs.background_color,
+                zoom=prefs.zoom,
+                grid=prefs.grid,
+            )
+            if len(self._render_cache) >= MAX_RENDER_CACHE:
+                self._render_cache.clear()
+            self._render_cache[key] = data
+        self._preview_host.content = ft.Image(
+            src=data,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            fit=ft.BoxFit.CONTAIN,
+            border_radius=6,
+        )
+        self._frame_label.value = f"Frame {index + 1} / {count}"
+        if self._highlighted != index:
+            old = self._timeline_cards.get(self._highlighted)
+            if old is not None:
+                old.border = ft.Border.all(1, COLORS.border)
+            new = self._timeline_cards.get(index)
+            if new is not None:
+                new.border = ft.Border.all(2, COLORS.accent)
+            self._highlighted = index
+
+    # --------------------------------------------------------------- playback
+
+    def _update_playback_buttons(self) -> None:
+        ready = self.controller is not None and bool(self.frames)
+        playing = bool(self.controller and self.controller.is_playing)
+        self.play_button.disabled = not ready or playing
+        self.pause_button.disabled = not ready or not playing
+        self.stop_button.disabled = not ready
+        self.prev_button.disabled = not ready
+        self.next_button.disabled = not ready
+
+    def _on_play(self, _event: object = None) -> None:
+        if self._disposed or self.controller is None or self.controller.is_playing:
+            return
+        assert self.prefs is not None and self.animation is not None
+        now = asyncio.get_running_loop().time()
+        self.controller.configure(
+            fps=self.prefs.fps,
+            speed=self.prefs.speed,
+            loop=self.prefs.loop,
+            direction=self.animation.playback_direction,
+            now=now,
+        )
+        self.controller.play(now)
+        self._play_token += 1
+        token = self._play_token
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+        self.app.page.run_task(self._play_loop, token)
+
+    async def _play_loop(self, token: int) -> None:
+        last_displayed = self.controller.current_frame if self.controller else -1
+        while (
+            not self._disposed
+            and token == self._play_token
+            and self.controller is not None
+            and self.controller.is_playing
+        ):
+            now = asyncio.get_running_loop().time()
+            frame = self.controller.update(now)
+            if frame != last_displayed:
+                self._display_frame(frame)
+                last_displayed = frame
+                self.app.page.update()
+            if not self.controller.is_playing:
+                break
+            rate = max(0.01, self.controller.fps * self.controller.speed)
+            await asyncio.sleep(max(0.004, min(0.05, 1.0 / rate / 2)))
+        if not self._disposed and token == self._play_token:
+            self._update_playback_buttons()
+            self.app.page.update()
+
+    def _on_pause(self, _event: object = None) -> None:
+        if self.controller is None or not self.controller.is_playing:
+            return
+        now = asyncio.get_running_loop().time()
+        self.controller.pause(now)
+        self._play_token += 1
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    def _on_stop(self, _event: object = None) -> None:
+        if self.controller is None:
+            return
+        self.controller.stop()
+        self._play_token += 1
+        self._display_frame(self.controller.current_frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    def _on_previous(self, _event: object = None) -> None:
+        self._step(-1)
+
+    def _on_next(self, _event: object = None) -> None:
+        self._step(1)
+
+    def _step(self, delta: int) -> None:
+        if self.controller is None or self._disposed:
+            return
+        now = asyncio.get_running_loop().time()
+        if self.controller.is_playing:
+            self.controller.pause(now)
+        self._play_token += 1
+        frame = self.controller.step(delta)
+        self._display_frame(frame)
+        self._update_playback_buttons()
+        self.app.page.update()
+
+    # ------------------------------------------------------------ pref events
+
+    def _now(self) -> float:
+        return asyncio.get_running_loop().time()
+
+    def _clear_render_cache(self) -> None:
+        self._render_cache.clear()
+
+    def _on_fps_slider(self, event: ft.Event[ft.Slider]) -> None:
+        if self.prefs is None:
+            return
+        value = int(round(float(event.control.value)))
+        if value == self.prefs.fps:
+            return
+        self.prefs.fps = value
+        self._fps_label.value = f"{value} fps"
+        if self.controller is not None:
+            self.controller.configure(fps=value, now=self._now())
+        self.app.page.update()
+
+    def _on_speed_changed(self, event: ft.Event[ft.Dropdown]) -> None:
+        if self.prefs is None or not event.control.value:
+            return
+        try:
+            speed = float(event.control.value)
+        except ValueError:
+            return
+        self.prefs.speed = speed
+        if self.controller is not None:
+            self.controller.configure(speed=speed, now=self._now())
+        self.app.page.update()
+
+    def _on_loop_changed(self, event: ft.Event[ft.Checkbox]) -> None:
+        if self.prefs is None:
+            return
+        loop = bool(event.control.value)
+        self.prefs.loop = loop
+        if self.controller is not None:
+            self.controller.configure(loop=loop, now=self._now())
+        self.app.page.update()
+
+    def _on_background_changed(self, event: ft.Event[ft.Dropdown]) -> None:
+        if self.prefs is None or not event.control.value:
+            return
+        self.prefs.background = event.control.value
+        self.bg_color_row.visible = self.prefs.background == "color"
+        self._clear_render_cache()
+        if self.controller is not None:
+            self._display_frame(self.controller.current_frame)
+        self.app.page.update()
+
+    def _on_bg_color_changed(self, _event: object = None) -> None:
+        if self.prefs is None:
+            return
+        raw = self.bg_color_field.value or ""
+        try:
+            normalized = normalize_hex_color(raw)
+        except ValueError:
+            self.bg_color_field.error = "Use #RRGGBB."
+            self.app.page.update()
+            return
+        self.bg_color_field.error = None
+        self.bg_swatch.bgcolor = normalized
+        self.prefs.background_color = normalized
+        self._clear_render_cache()
+        if self.controller is not None:
+            self._display_frame(self.controller.current_frame)
+        self.app.page.update()
+
+    def _on_zoom_changed(self, event: ft.Event[ft.Dropdown]) -> None:
+        if self.prefs is None or not event.control.value:
+            return
+        try:
+            zoom = float(event.control.value)
+        except ValueError:
+            return
+        self.prefs.zoom = zoom
+        self._clear_render_cache()
+        if self.controller is not None:
+            self._display_frame(self.controller.current_frame)
+        self.app.page.update()
+
+    def _on_grid_changed(self, event: ft.Event[ft.Checkbox]) -> None:
+        if self.prefs is None:
+            return
+        self.prefs.grid = bool(event.control.value)
+        self._clear_render_cache()
+        if self.controller is not None:
+            self._display_frame(self.controller.current_frame)
+        self.app.page.update()
+
+    # --------------------------------------------------------------- lifecycle
+
+    def dispose(self) -> None:
+        self._disposed = True
+        self._load_token += 1
+        self._play_token += 1
+        if self._load_cancel is not None:
+            self._load_cancel.set()
+            self._load_cancel = None
+        if self.controller is not None:
+            self.controller.stop()
+
+
+__all__ = ["AnimationStudioView"]

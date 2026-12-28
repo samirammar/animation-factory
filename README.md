@@ -8,7 +8,7 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ## Status
 
-**Milestones 1–3 are implemented.**
+**Milestones 1–4 are implemented.**
 
 ### Milestone 1 — Foundation
 
@@ -92,9 +92,45 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   with progress bars, cancellation, persisted `ProcessingJob` entries, and
   per-animation failure summaries in batch runs.
 
-Sections not yet built (Animation Studio, Frame Editor, Sprite Sheet Generator,
-Godot Export) show clearly labelled planned status views. See
-[`docs/task-breakdown.md`](docs/task-breakdown.md) for the remaining milestones.
+### Milestone 4 — Animation Studio & Frame Editor
+
+- **Project schema v2** with ordered `Animation.frames` + rich `frame_meta`
+  records (source path, extracted path, edited blob path, dimensions, per-frame
+  pivot override, and reserved processed/approved paths). Schema v1 projects are
+  migrated automatically on open (metadata backfilled from the extracted
+  manifest when present) and re-saved as v2.
+- **Animation Studio**:
+  - real-time preview of the final export-equivalent frames (fresh stage outputs
+    when available, otherwise an in-memory live preview of the current
+    processing settings with a clear badge);
+  - Play, Pause, Stop, Previous/Next frame, clickable frame timeline;
+  - preview-only FPS (1–120), playback speed (0.25×–2×), loop toggle, and the
+    animation's playback direction (forward, reverse, ping-pong);
+  - transparent checkerboard or solid background colour, zoom (50%–300%), grid
+    overlay, and frame counter;
+  - deterministic time-based `PreviewController` (no drift, non-overlapping
+    timer updates) with per-animation preferences preserved for the session;
+  - character/animation selectors for previewing animations independently.
+- **Frame Editor**:
+  - thumbnail grid with single selection, per-frame checkboxes for multi-select
+    batch operations, Select All/Clear;
+  - drag-and-drop reordering (`Draggable`/`DragTarget`) plus keyboard-accessible
+    Move Earlier/Later buttons;
+  - batch Duplicate, Delete, Replace image (file picker), Rotate 90° left/right,
+    custom-angle rotation, Flip horizontal/vertical, Crop with pixel box,
+    per-frame offsets, and per-frame pivot overrides;
+  - immutable content-addressed edited PNG blobs under
+    `working/<character>/<animation>/edited/blobs/`; extracted frames and
+    original imports are never modified;
+  - bounded undo/redo history (50 steps) covering every edit including delete,
+    reorder, replace, crop, offsets, and pivot overrides;
+  - edits persist across save/reopen, drive processing staleness, and are copied
+    by Duplicate Animation; Restore Original Image discards image edits for
+    selected frames.
+
+Sections not yet built (Sprite Sheet Generator, Godot Export) show clearly
+labelled planned status views. See [`docs/task-breakdown.md`](docs/task-breakdown.md)
+for the remaining milestones.
 
 ## Requirements
 
@@ -154,9 +190,16 @@ and only needed when AI background removal is selected.
    extracted originals.
 8. Use **Batch Process** on the Animations card to run all stages for several
    animations of the character with their saved profiles.
+9. Open **Animation Studio** to preview the processed animation: step frames,
+   play/pause/stop, adjust preview FPS/speed/loop, pick checkerboard or solid
+   background, zoom, toggle the grid, and click timeline frames. Preview
+   preferences persist per animation for the session.
+10. Open **Frame Editor** to reorder (drag or arrow fallback), select one or
+    more frames, and duplicate, delete, replace, rotate, flip, crop, offset, or
+    override pivots with undo/redo. Edits persist and are picked up by the
+    Studio (live preview badge until stages are re-run).
 
-Preview playback, frame editing, quality checks, sprite sheets, and Godot export
-arrive in Milestones 4–6.
+Quality checks, sprite sheets, and Godot export arrive in Milestones 5–6.
 
 ## Data layout
 
@@ -188,10 +231,11 @@ Each project lives in its own folder, default parent `~/AnimationFactoryProjects
 ├── working/          # intermediate processed files
 │   └── <character_id>/<animation_id>/
 │       ├── extracted/   # source frames + manifest.json (never modified)
-│       └── stages/      # per-stage outputs + manifests
-│           ├── background_removal/
-│           ├── normalization/
-│           └── pivot_alignment/
+│       ├── stages/      # per-stage outputs + manifests
+│       │   ├── background_removal/
+│       │   ├── normalization/
+│       │   └── pivot_alignment/
+│       └── edited/blobs/  # immutable edited-frame PNGs (content-addressed)
 ├── approved/         # approved frames
 ├── spritesheets/     # generated sprite sheets + metadata
 ├── exports/          # Godot export output
@@ -214,6 +258,7 @@ src/animation_factory/
 │   ├── character_service.py # character/animation/reference-image operations
 │   ├── import_service.py    # staging, extraction plans, accept + manifest
 │   ├── processing_service.py# stages, fingerprints, preview, batch, jobs
+│   ├── frame_editor_service.py # frame metadata, ops, immutable blobs, undo
 │   └── events.py            # synchronous event bus
 ├── processing/              # headless image processing (no Flet imports)
 │   ├── image_loader.py      # format validation, RGBA loading, natural sort
@@ -222,12 +267,15 @@ src/animation_factory/
 │   ├── background.py        # passthrough / color key / optional rembg
 │   ├── normalization.py     # shared-scale canvas normalization
 │   ├── alignment.py         # pivot, foot-contact, offsets, clipping
+│   ├── frame_ops.py         # pure rotate/flip/crop/replace pixel operations
 │   └── errors.py            # processing error/cancellation types
 ├── features/
 │   ├── dashboard/           # dashboard view and cards
 │   ├── characters/          # character workspace + dialogs
 │   ├── frame_import/        # import wizard (sheet + individual images)
 │   ├── processing/          # per-animation and batch processing dialogs
+│   ├── preview/             # Animation Studio view, controller, preferences
+│   ├── frame_editor/        # Frame Editor workspace + inspector
 │   ├── projects/            # project dialogs (new, duplicate, confirm)
 │   └── settings/            # application settings view
 ├── ui/

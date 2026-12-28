@@ -1,12 +1,13 @@
 # Animation Factory — Milestone 2–7 Task Breakdown
 
-Milestones 1, 2, and 3 are complete: foundation (uv project, Flet shell with all
-seven navigation sections, project persistence, recovery, settings, event bus),
+Milestones 1–4 are complete: foundation (uv project, Flet shell with all seven
+navigation sections, project persistence, recovery, settings, event bus),
 character/animation workspaces with reference images, sprite-sheet and
 individual-image import, grid/component/manual frame detection, lossless frame
 extraction with preview, optional background removal, shared-scale canvas
 normalization, pivot/foot-contact alignment, independently rerunnable pipeline
-stages, before/after preview, batch processing, and unit tests.
+stages, before/after preview, batch processing, real-time Animation Studio
+playback, and non-destructive Frame Editor with undo/redo.
 
 This document breaks the remaining work in `docs/plan.md` into independently
 testable milestones with explicit dependencies and acceptance criteria. No
@@ -212,62 +213,68 @@ before/after comparison and undo.
 
 ## Milestone 4 — Animation Studio & Frame Editor
 
+**Status: Implemented.** Verified by unit tests and real desktop UI probes
+(Animation Studio, Frame Editor, persistence and reopen).
+
 **Goal**: Real-time preview of final export-equivalent frames plus visual frame
 management with non-destructive edits and undo/redo.
 
 **Prerequisites**: Milestone 3 complete.
 
-### M4-1 Frame model and schema migration
-- **Deps**: M3.
-- **Deliverables**:
-  - Replace `Animation.frames: list[str]` with a rich `Frame` record (id,
-    source/extracted/processed/approved relative paths, dimensions, offsets,
-    pivot override, order) or equivalent normalized storage; update M2/M3
-    manifests to map to frame ids.
-  - Bump `PROJECT_SCHEMA_VERSION` to 2 with migration from v1 (existing frame
-    id lists load with defaults where files are absent); test v1 fixture opens
-    cleanly and re-saves as v2.
-  - Tests: migration, JSON round-trip, uniqueness/order validation.
-- **Acceptance criteria**: old M1/M2 projects open without data loss; new frame
-  metadata persists and validates.
+**Delivered modules**
+- `core/models.py`: `FrameMeta` records (source/extracted/edited/processed/
+  approved project-relative paths, dimensions, per-frame pivot override) kept
+  alongside ordered `Animation.frames`; schema v2 with frame-meta membership
+  validation.
+- `core/project_manager.py`: automatic v1→v2 migration on open (backfills
+  metadata from the extracted manifest when present; absent files get safe
+  defaults) and atomic persistence of the upgraded project.
+- `core/frame_editor_service.py`: bounded (50-step) snapshot undo/redo and
+  frame operations (reorder/move/set_order, delete, duplicate, replace, rotate,
+  flip, crop, restore original image, offsets, pivot override). Edited images
+  are content-addressed immutable PNG blobs under `working/.../edited/blobs/`.
+  All mutations validate through `Animation` before replacing project state.
+- `processing/frame_ops.py`: pure RGBA rotate (exact 90° multiples + arbitrary
+  angle with transparent expansion), flip, crop, replacement load, lossless PNG
+  encode.
+- `features/preview/controller.py` + `state.py`: pure clock-injected
+  `PreviewController` (forward/reverse/ping-pong, loop/non-loop finish, step,
+  pause/resume, configure preserving frame, setup) and session preferences.
+- `features/preview/view.py`: Animation Studio — character/animation selectors,
+  final-frame loading (fresh stage outputs, otherwise in-memory live preview),
+  Play/Pause/Stop/Prev/Next, timeline thumbnails with highlight, FPS slider,
+  speed dropdown, loop toggle, checkerboard/solid background, zoom, grid
+  overlay, frame counter, per-animation preference persistence, async loads,
+  and playback timer cancellation via view `dispose()`.
+- `features/frame_editor/view.py`: thumbnail grid with selection checkboxes and
+  click-to-select, Flet drag-and-drop reorder (`Draggable`/`DragTarget`) plus
+  arrow-button fallback, inspector for batch operations, undo/redo buttons with
+  operation labels, replace file-picker flow, inline validation feedback and
+  snackbars, async thumbnail loading.
+- `core/processing_service.py`: effective frame resolution prefers
+  `frame_meta.edited_path`; fingerprints change when edits/order/offsets change;
+  `load_final_frames` supplies final preview frames to the Studio.
+- `core/character_service.py`: import populates frame metadata; duplicate
+  animation copies extracted frames, edited blobs, metadata and remapped
+  offsets/overrides (including editor-only frames).
+- Tests: `tests/unit/test_frame_ops.py`,
+  `tests/unit/test_preview_controller.py`,
+  `tests/unit/test_frame_editor_service.py`.
 
-### M4-2 Animation Studio preview (`features/preview/`)
-- **Deps**: M4-1, M3-5.
-- **Deliverables**:
-  - Play, pause, stop, previous/next frame, scrub timeline.
-  - FPS override for preview vs animation default, playback speed, loop
-    toggle; playback direction respected (forward, reverse, ping-pong).
-  - Background choices: checkerboard transparency, solid colour (colour
-    picker), dark/light; zoom controls; grid overlay; frame counter.
-  - Preview renders exactly the frames that will be exported (final normalized/
-    aligned approved/processed set, with the same scaling/pivoting rule).
-  - Timeline strip with frame thumbnails, current-frame highlight, and
-    independent preview per animation; preview selection persisted per session.
-  - Non-overlapping playback timer logic isolated in a testable controller
-    class (`PreviewController`) with unit tests for frame-at-time and
-    direction/loop behavior; no UI-blocking loops.
-- **Acceptance criteria**: playback at configured FPS advances frames on
-  schedule in the running desktop app; loop/direction/step controls behave;
-  timeline reflects current frame; no drift accumulation after long playback
-  (timer computes frame from elapsed time).
-
-### M4-3 Frame Editor (`features/frame_editor/`, `processing/frame_ops.py`)
-- **Deps**: M4-1.
-- **Deliverables**:
-  - Thumbnail workspace: select single/multiple frames; drag-and-drop reorder
-    (with keyboard-accessible fallback); delete, duplicate, replace, rotate
-    (90° multiples + optional free angle), flip horizontal/vertical, crop.
-  - Per-frame offset X/Y and pivot adjustments; batch operations apply to
-    selection; operations write new/derived files in the editable stage folder
-    and never touch `sources/`.
-  - Undo/redo stack per animation (command pattern or snapshot manifest;
-    bounded history); persistence of edits and order.
-  - Tests: each pixel operation (rotation/flip/crop/duplicate/replace), ordering
-    after reorder, undo/redo sequences, source-file immutability, batch
-    selection semantics.
-- **Acceptance criteria**: editing frames updates preview and persists after
-  reopen; undo/redo restores exact prior state; original artwork bytes
-  unchanged.
+**Deviations from the original M4 outline**
+- Rich frame data is normalized as ordered `Animation.frames` plus
+  `Animation.frame_meta` keyed by frame id rather than replacing the frame list
+  with nested records (keeps M2/M3 manifests and tests compatible). The
+  `processed_path`/`approved_path` fields are reserved for Milestones 5–6.
+- Undo/redo history is bounded and scoped to the current editing session; edits,
+  order, offsets and overrides persist after reopen, but history resets when the
+  application restarts.
+- Studio renders preview frames and guides to a fixed-resolution PNG canvas
+  rather than using widget-level transforms; zoom/background/grid/playback all
+  operate on the final processed frames.
+- Drag-and-drop uses Flet `Draggable`/`DragTarget`; the handler and
+  keyboard-accessible Move Earlier/Later fallback were verified in UI probes
+  (pointer drag gesture itself is not automated by the desktop probe).
 
 ---
 

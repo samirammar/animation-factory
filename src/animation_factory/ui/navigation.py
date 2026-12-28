@@ -45,14 +45,7 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         selected_icon=ft.Icons.MOVIE,
         description="Timeline, real-time playback, and per-animation configuration.",
         milestone="Milestone 4",
-        available=False,
-        capabilities=(
-            "Timeline showing every frame of the selected animation",
-            "Real-time preview with play, pause, stop, and frame stepping",
-            "FPS, playback speed, loop, and playback direction controls",
-            "Transparent checkerboard, background colour, zoom, and grid overlay",
-            "Per-animation FPS, loop setting, and frame ordering",
-        ),
+        available=True,
     ),
     NavSection(
         id="frame_editor",
@@ -61,13 +54,7 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         selected_icon=ft.Icons.VIEW_MODULE,
         description="Visual frame management and manual correction.",
         milestone="Milestone 4",
-        available=False,
-        capabilities=(
-            "Thumbnail grid with drag-and-drop reordering",
-            "Delete, duplicate, replace, rotate, flip, and crop frames",
-            "Per-frame offsets, pivot edits, and batch operations on selected frames",
-            "Undo and redo history without touching original source images",
-        ),
+        available=True,
     ),
     NavSection(
         id="spritesheets",

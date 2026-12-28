@@ -15,13 +15,16 @@ from .constants import (
     DEFAULT_FRAME_HEIGHT,
     DEFAULT_FRAME_WIDTH,
     PROJECT_FILE_NAME,
+    PROJECT_SCHEMA_VERSION,
     PROJECT_SUBDIRS,
+    WORKING_DIR,
 )
 from .events import AppEvent, EventBus
 from .models import (
     Character,
     ExportFormat,
     ExportRecord,
+    FrameMeta,
     JobStatus,
     ProcessingJob,
     Project,
@@ -152,8 +155,9 @@ class ProjectManager:
                 f"Could not prepare project folders in '{directory}': {exc}"
             ) from exc
 
-        if self._mark_interrupted_jobs(project):
-            self._write_project_file(project)
+        migrated = self._migrate_project(project)
+        if migrated or self._mark_interrupted_jobs(project):
+            self._write_project_file(project, touch=False)
 
         self._settings_store.record_recent_project(directory, project.name)
         self._emit(AppEvent.RECENTS_CHANGED)
@@ -290,6 +294,68 @@ class ProjectManager:
                     f"Could not create project folder '{candidate}': {exc}"
                 ) from exc
             return candidate.resolve()
+
+    @staticmethod
+    def _migrate_project(project: Project) -> bool:
+        """Upgrade older project files in memory; returns True when changed.
+
+        Schema 1 stored only ordered frame ids. Schema 2 adds ``frame_meta``
+        populated from the extracted frame manifest when available; files that
+        are absent simply get default metadata so old projects never fail to open.
+        """
+        if project.schema_version >= PROJECT_SCHEMA_VERSION:
+            return False
+        if project.schema_version < 2:
+            for character in project.characters:
+                for animation in character.animations:
+                    manifest_entries: dict[str, dict[str, Any]] = {}
+                    extracted_relative = (
+                        f"{WORKING_DIR}/{character.id}/{animation.id}/extracted"
+                    )
+                    if project.directory is not None:
+                        manifest_file = (
+                            project.directory / extracted_relative / "manifest.json"
+                        )
+                        if manifest_file.is_file():
+                            try:
+                                data = read_json(manifest_file)
+                            except (OSError, ValueError):
+                                data = None
+                            if isinstance(data, dict) and isinstance(
+                                data.get("frames"), list
+                            ):
+                                for entry in data["frames"]:
+                                    if isinstance(entry, dict) and isinstance(
+                                        entry.get("id"), str
+                                    ):
+                                        manifest_entries[entry["id"]] = entry
+                    migrated_meta: dict[str, FrameMeta] = {}
+                    for frame_id in animation.frames:
+                        existing = animation.frame_meta.get(frame_id)
+                        if existing is not None:
+                            migrated_meta[frame_id] = existing
+                            continue
+                        entry = manifest_entries.get(frame_id)
+                        if entry is not None and isinstance(entry.get("file"), str):
+                            width = entry.get("width")
+                            height = entry.get("height")
+                            source_file = entry.get("source_file")
+                            migrated_meta[frame_id] = FrameMeta(
+                                source_path=(
+                                    source_file if isinstance(source_file, str) else None
+                                ),
+                                extracted_path=(
+                                    f"{extracted_relative}/{entry['file']}"
+                                ),
+                                width=width if isinstance(width, int) else None,
+                                height=height if isinstance(height, int) else None,
+                            )
+                        else:
+                            migrated_meta[frame_id] = FrameMeta()
+                    animation.frame_meta = migrated_meta
+            project.schema_version = 2
+        project.schema_version = PROJECT_SCHEMA_VERSION
+        return True
 
     @staticmethod
     def _ensure_layout(directory: Path) -> None:

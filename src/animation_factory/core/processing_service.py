@@ -107,6 +107,21 @@ class BatchResult:
 
 
 @dataclass(frozen=True)
+class FinalFrame:
+    id: str
+    image: Image.Image
+
+
+@dataclass(frozen=True)
+class FinalFrameSet:
+    frames: list[FinalFrame]
+    width: int
+    height: int
+    used_stage_outputs: bool
+    warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FramePreview:
     frame_id: str
     original: Image.Image
@@ -182,8 +197,21 @@ def stage_manifest_path(
     return stage_dir(project, character_id, animation_id, stage) / "manifest.json"
 
 
+def _resolve_project_relative(project: Project, relative_path: str, label: str) -> Path:
+    project_dir = _require_directory(project).resolve()
+    candidate = (project_dir / relative_path).resolve()
+    if not candidate.is_relative_to(project_dir):
+        raise PipelineError(f"{label} path resolves outside the project folder.")
+    return candidate
+
+
 def load_source_bundle(project: Project, character_id: str, animation_id: str) -> SourceBundle:
-    """Resolve extracted frame files in the animation's authoritative frame order."""
+    """Resolve effective frame files in the animation's authoritative frame order.
+
+    Frames with an ``edited_path`` use the immutable edited blob from the Frame
+    Editor; all other frames use the original extracted PNG. Extracted files are
+    only read here, never modified.
+    """
     character = get_character(project, character_id)
     animation = get_animation(character, animation_id)
     if not animation.frames:
@@ -192,25 +220,38 @@ def load_source_bundle(project: Project, character_id: str, animation_id: str) -
         )
     base = extracted_dir(project, character_id, animation_id)
     manifest_file = base / "manifest.json"
-    if not manifest_file.is_file():
-        raise PipelineError(
-            f"Extracted frame manifest is missing for '{animation.name}'. "
-            "Import frames for this animation first."
-        )
-    try:
-        raw_manifest = manifest_file.read_bytes()
-        data = json.loads(raw_manifest.decode("utf-8"))
-    except (OSError, ValueError) as exc:
-        raise PipelineError(f"Could not read the extracted frame manifest: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("frames"), list):
-        raise PipelineError("The extracted frame manifest has an unexpected structure.")
+    raw_manifest = b""
     entries_by_id: dict[str, dict[str, Any]] = {}
-    for entry in data["frames"]:
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-            entries_by_id[entry["id"]] = entry
+    if manifest_file.is_file():
+        try:
+            raw_manifest = manifest_file.read_bytes()
+            data = json.loads(raw_manifest.decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PipelineError(f"Could not read the extracted frame manifest: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("frames"), list):
+            raise PipelineError("The extracted frame manifest has an unexpected structure.")
+        for entry in data["frames"]:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                entries_by_id[entry["id"]] = entry
 
     frames: list[SourceFrame] = []
     for frame_id in animation.frames:
+        meta = animation.frame_meta.get(frame_id)
+        if meta is not None and meta.edited_path:
+            edited_path = _resolve_project_relative(
+                project, meta.edited_path, f"Edited frame '{frame_id}'"
+            )
+            if not edited_path.is_file():
+                raise PipelineError(
+                    f"Edited frame file is missing: {meta.edited_path}."
+                )
+            frames.append(SourceFrame(id=frame_id, file=meta.edited_path, path=edited_path))
+            continue
+        if not manifest_file.is_file():
+            raise PipelineError(
+                f"Extracted frame manifest is missing for '{animation.name}'. "
+                "Import frames for this animation first."
+            )
         entry = entries_by_id.get(frame_id)
         if entry is None:
             raise PipelineError(
@@ -824,6 +865,86 @@ def alignment_spec(config: ProcessingConfig) -> AlignmentSpec:
     )
 
 
+def load_final_frames(
+    project: Project,
+    character_id: str,
+    animation_id: str,
+    *,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> FinalFrameSet:
+    """Load final frames for Animation Studio preview.
+
+    Fresh pivot-alignment outputs are read directly from disk. When stages are
+    missing or stale (for example right after Frame Editor edits), the current
+    pipeline is evaluated in memory without writing any files so the studio
+    preview still matches what an export would produce.
+    """
+    character = get_character(project, character_id)
+    animation = get_animation(character, animation_id)
+    if not animation.frames:
+        raise PipelineError(
+            f"Animation '{animation.name}' has no frames to preview."
+        )
+    statuses = all_stage_statuses(project, character_id, animation_id)
+    if all(status.fresh for status in statuses):
+        bundle = load_source_bundle(project, character_id, animation_id)
+        fingerprint = _fingerprint(
+            ProcessingStage.PIVOT_ALIGNMENT, bundle, animation.processing
+        )
+        images = _try_load_fresh_stage(
+            project,
+            character_id,
+            animation_id,
+            ProcessingStage.PIVOT_ALIGNMENT,
+            bundle,
+            fingerprint,
+        )
+        if images is not None:
+            warnings = tuple(w for status in statuses for w in status.warnings)
+            normalization = animation.processing.normalization
+            if progress is not None:
+                progress(1.0)
+            return FinalFrameSet(
+                frames=[
+                    FinalFrame(id=frame.id, image=image)
+                    for frame, image in zip(bundle.frames, images)
+                ],
+                width=normalization.width,
+                height=normalization.height,
+                used_stage_outputs=True,
+                warnings=warnings,
+            )
+    preview = preview_pipeline(
+        project,
+        character_id,
+        animation_id,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+    warnings: list[str] = []
+    if preview.clipped_count:
+        warnings.append(
+            f"{preview.clipped_count} frame{'s' if preview.clipped_count != 1 else ''} "
+            "extend beyond the canvas after alignment."
+        )
+    if preview.empty_count:
+        warnings.append(
+            f"{preview.empty_count} frame{'s' if preview.empty_count != 1 else ''} "
+            "are empty after processing."
+        )
+    return FinalFrameSet(
+        frames=[
+            FinalFrame(id=frame.frame_id, image=frame.processed)
+            for frame in preview.frames
+        ],
+        width=preview.width,
+        height=preview.height,
+        used_stage_outputs=False,
+        warnings=tuple(warnings),
+    )
+
+
 def preview_pipeline(
     project: Project,
     character_id: str,
@@ -931,6 +1052,8 @@ __all__ = [
     "MAX_FINISHED_JOBS",
     "BatchFailure",
     "BatchResult",
+    "FinalFrame",
+    "FinalFrameSet",
     "alignment_spec",
     "FramePreview",
     "ProcessingPreview",
@@ -940,6 +1063,7 @@ __all__ = [
     "all_stage_statuses",
     "animation_work_dir",
     "extracted_dir",
+    "load_final_frames",
     "load_source_bundle",
     "preview_pipeline",
     "register_job",

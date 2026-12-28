@@ -37,3 +37,7 @@ class AlignmentError(ProcessingError):
 
 class PipelineError(ProcessingError):
     """A processing stage could not read or write its frame data."""
+
+
+class FrameOperationError(ProcessingError):
+    """A frame editor image operation is invalid for the supplied image."""

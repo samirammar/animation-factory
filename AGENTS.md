@@ -36,13 +36,26 @@ uv run python -m animation_factory
 - `core/processing_service.py` — deterministic processing stages over extracted
   frames, fingerprint-based freshness, in-memory preview, batch runner, job
   history helpers. Original extracted frames are read-only; stage outputs live
-  under `working/<character>/<animation>/stages/<stage>/`.
+  under `working/<character>/<animation>/stages/<stage>/`. Effective sources
+  resolve `Animation.frame_meta[id].edited_path` first, otherwise the extracted
+  manifest file.
+- `core/frame_editor_service.py` — bounded undo/redo snapshots and frame ops
+  (reorder/delete/duplicate/replace/rotate/flip/crop/offset/pivot override).
+  Edited images are immutable content-addressed blobs under
+  `working/.../edited/blobs/`; never overwrite a blob or an extracted frame.
+- `features/preview/controller.py` — pure clock-injected playback logic; keep
+  it free of Flet/timer imports so drift/loop/direction behavior stays unit
+  testable.
 - `features/` — feature-specific UI and dialogs. Call `core`/`processing`
   services; do not reimplement persistence or image logic in views.
 - `ui/` — application shell, navigation, theme, shared components.
 - Views never perform blocking processing on the Flet event loop. Run long work
   off the UI thread (`page.run_thread` / worker threads) with progress reporting
   and cancellation, then marshal updates back to the UI.
+- Stateful views with timers/async loaders (`AnimationStudioView`,
+  `FrameEditorView`) expose `dispose()`; register it on
+  `FactoryApp._view_cleanup` via `_build_current_view` so refresh/navigation
+  cancels tasks and stops playback. View cleanup must never raise.
 
 ## Non-negotiable safety rules
 
@@ -72,6 +85,10 @@ uv run python -m animation_factory
   Newer-version files must be rejected with a clear `ProjectValidationError`.
 - Character/animation data lives inside `project.json`; relative paths are
   preferred for project-owned files (reference images, frames, exports).
+- Schema v2 keeps ordered frame ids in `Animation.frames` and rich metadata in
+  `Animation.frame_meta` (`FrameMeta`). `ProjectManager.open_project` migrates
+  v1 projects (backfilling meta from the extracted manifest when available) and
+  persists v2. Never let `frame_meta` contain ids missing from `frames`.
 - Application-level settings (recents, last project, default projects folder)
   live only in `settings.json` under the app data dir — never inside a project.
 

@@ -28,7 +28,7 @@ from ..processing.image_loader import (
 from ..utils.files import atomic_write_bytes, atomic_write_json, unique_path
 from .character_service import get_animation, get_character
 from .constants import SOURCES_DIR, WORKING_DIR
-from .models import Project, new_id, utcnow
+from .models import FrameMeta, Project, new_id, utcnow
 from .project_manager import (
     ProjectManager,
     ProjectStorageError,
@@ -251,6 +251,7 @@ def accept_extraction(
 
     written = None
     old_frames = list(animation.frames)
+    old_frame_meta = dict(animation.frame_meta)
     old_updated_at = character.updated_at
     try:
         def scaled_progress(value: float) -> None:
@@ -296,11 +297,25 @@ def accept_extraction(
         except OSError as exc:
             raise ProjectStorageError(f"Could not write frame manifest: {exc}") from exc
 
+        extracted_relative = f"{WORKING_DIR}/{character_id}/{animation_id}/extracted"
+        new_meta = {
+            record.id: FrameMeta(
+                source_path=record.source_file,
+                extracted_path=f"{extracted_relative}/{record.file}",
+                width=record.width,
+                height=record.height,
+            )
+            for record in written
+        }
         animation.frames = [*old_frames, *frame_ids]
+        animation.frame_meta = {**old_frame_meta, **new_meta}
         character.updated_at = utcnow()
         manager.save_project(project)
     except BaseException:
-        # Roll back in-memory metadata first.
+        # Roll back in-memory metadata first (remove new meta keys before restoring
+        # the old frame id list so the metadata-membership invariant always holds).
+        if animation.frame_meta != old_frame_meta:
+            animation.frame_meta = old_frame_meta
         if animation.frames != old_frames:
             animation.frames = old_frames
         character.updated_at = old_updated_at

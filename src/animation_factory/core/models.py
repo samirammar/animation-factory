@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -265,6 +265,46 @@ class ProcessingConfig(BaseModel):
     alignment: AlignmentConfig = Field(default_factory=AlignmentConfig)
 
 
+class FrameMeta(BaseModel):
+    """Project-relative metadata for one ordered frame id.
+
+    Frame order stays in :attr:`Animation.frames`. Image edits are stored as
+    immutable content-addressed PNG blobs under ``working/.../edited/blobs/``
+    so the extracted source frame is never modified and undo/redo can point
+    back to any earlier version.
+    """
+
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+    source_path: str | None = None
+    extracted_path: str | None = None
+    edited_path: str | None = None
+    processed_path: str | None = None
+    approved_path: str | None = None
+    width: int | None = Field(default=None, ge=1, le=32768)
+    height: int | None = Field(default=None, ge=1, le=32768)
+    pivot_override: PivotConfig | None = None
+
+    @field_validator(
+        "source_path",
+        "extracted_path",
+        "edited_path",
+        "processed_path",
+        "approved_path",
+    )
+    @classmethod
+    def _validate_relative_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().replace("\\", "/")
+        if not cleaned:
+            return None
+        path = PurePosixPath(cleaned)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError("Frame paths must be project-relative without '..'.")
+        return path.as_posix()
+
+
 class Animation(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -274,6 +314,7 @@ class Animation(BaseModel):
     loop: bool = True
     playback_direction: PlaybackDirection = PlaybackDirection.FORWARD
     frames: list[str] = Field(default_factory=list)
+    frame_meta: dict[str, FrameMeta] = Field(default_factory=dict)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
 
     @field_validator("name")
@@ -298,6 +339,26 @@ class Animation(BaseModel):
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("Frame IDs must be unique within an animation.")
         return cleaned
+
+    @field_validator("frame_meta")
+    @classmethod
+    def _validate_frame_meta_keys(
+        cls, value: dict[str, FrameMeta]
+    ) -> dict[str, FrameMeta]:
+        cleaned: dict[str, FrameMeta] = {}
+        for key, meta in value.items():
+            cleaned[_clean_id(key)] = meta
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_frame_meta_membership(self) -> "Animation":
+        known = set(self.frames)
+        orphans = [key for key in self.frame_meta if key not in known]
+        if orphans:
+            raise ValueError(
+                f"Frame metadata references ids not in the animation: {', '.join(sorted(orphans))}."
+            )
+        return self
 
 
 class Character(BaseModel):

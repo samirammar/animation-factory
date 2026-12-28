@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -12,12 +12,16 @@ import flet as ft
 from ..core import character_service
 from ..core.config import SettingsStore
 from ..core.events import AppEvent, EventBus
+from ..core.frame_editor_service import FrameEditorSession
 from ..core.models import Project
 from ..core.project_manager import ProjectError, ProjectManager
 from ..features.characters.dialogs import AnimationDialog, CharacterDialog
 from ..features.characters.view import build_characters_view
 from ..features.dashboard.view import build_dashboard
+from ..features.frame_editor.view import FrameEditorView
 from ..features.frame_import.dialog import FrameImportDialog
+from ..features.preview.state import PreviewPreferences
+from ..features.preview.view import AnimationStudioView
 from ..features.processing.batch_dialog import BatchProcessDialog
 from ..features.processing.dialog import ProcessingDialog
 from ..features.projects.dialogs import ConfirmDialog, DuplicateProjectDialog, NewProjectDialog
@@ -56,8 +60,12 @@ class FactoryApp:
         self.current_project: Project | None = None
         self.selected_section_id = "dashboard"
         self.selected_character_id: str | None = None
+        self.selected_animation_id: str | None = None
         self.startup_error: str | None = None
+        self.preview_preferences: dict[str, PreviewPreferences] = {}
+        self.frame_editor_sessions: dict[tuple[str, str, str], FrameEditorSession] = {}
         self._mounted = False
+        self._view_cleanup: Callable[[], None] | None = None
 
         self._sidebar_holder = ft.Container(width=SIDEBAR_WIDTH)
         self._topbar_holder = ft.Container()
@@ -111,6 +119,7 @@ class FactoryApp:
         try:
             self.current_project = self.manager.open_project(settings.last_project_path)
             self.selected_character_id = None
+            self.selected_animation_id = None
         except ProjectError as exc:
             logger.info("Could not reopen last project: %s", exc)
             self.startup_error = f"Could not reopen the last project: {exc}"
@@ -129,7 +138,17 @@ class FactoryApp:
         if self._mounted:
             self.page.update()
 
+    def _dispose_current_view(self) -> None:
+        cleanup = self._view_cleanup
+        self._view_cleanup = None
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:  # view cleanup must never break navigation
+                logger.exception("View cleanup failed")
+
     def _render(self) -> None:
+        self._dispose_current_view()
         self._sidebar_holder.content = self._build_sidebar()
         self._topbar_holder.content = self._build_topbar()
         self._content.controls = [self._build_current_view()]
@@ -138,10 +157,19 @@ class FactoryApp:
         return get_section(self.selected_section_id)
 
     def _build_current_view(self) -> ft.Control:
+        self._view_cleanup = None
         if self.selected_section_id == "dashboard":
             return build_dashboard(self)
         if self.selected_section_id == "characters":
             return build_characters_view(self)
+        if self.selected_section_id == "animation_studio":
+            view = AnimationStudioView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
+        if self.selected_section_id == "frame_editor":
+            view = FrameEditorView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
         if self.selected_section_id == "settings":
             return build_settings_view(self)
         return build_planned_section(self._current_section())
@@ -512,12 +540,48 @@ class FactoryApp:
         if self.selected_character_id == character_id:
             return
         self.selected_character_id = character_id
+        self.selected_animation_id = None
         self.refresh()
+
+    def select_animation(self, character_id: str, animation_id: str) -> None:
+        self.selected_character_id = character_id
+        self.selected_animation_id = animation_id
+        self.refresh()
+
+    def get_preview_preferences(
+        self, character_id: str, animation_id: str
+    ) -> PreviewPreferences:
+        project = self.current_project
+        if project is None:
+            raise ProjectError("Open or create a project first.")
+        character = character_service.get_character(project, character_id)
+        animation = character_service.get_animation(character, animation_id)
+        key = f"{project.id}:{character_id}:{animation_id}"
+        preferences = self.preview_preferences.get(key)
+        if preferences is None:
+            preferences = PreviewPreferences(fps=animation.fps, loop=animation.loop)
+            self.preview_preferences[key] = preferences
+        return preferences
+
+    def get_frame_editor_session(
+        self, character_id: str, animation_id: str
+    ) -> FrameEditorSession:
+        project = self.current_project
+        if project is None:
+            raise ProjectError("Open or create a project first.")
+        key = (project.id, character_id, animation_id)
+        session = self.frame_editor_sessions.get(key)
+        if session is None or not session.is_current():
+            session = FrameEditorSession(project, character_id, animation_id)
+            self.frame_editor_sessions[key] = session
+        return session
 
     def activate_project(self, project: Project, *, message: str | None = None) -> None:
         self.current_project = project
         self.selected_section_id = "dashboard"
         self.selected_character_id = None
+        self.selected_animation_id = None
+        self.frame_editor_sessions.clear()
         self.refresh()
         if message:
             self.show_snack(message, kind="success")
@@ -576,6 +640,8 @@ class FactoryApp:
             return
         self.current_project = None
         self.selected_character_id = None
+        self.selected_animation_id = None
+        self.frame_editor_sessions.clear()
         self.settings_store.set_last_project(None)
         self.event_bus.emit(AppEvent.PROJECT_CLOSED, project)
         self.refresh()

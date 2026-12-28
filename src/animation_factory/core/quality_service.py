@@ -15,6 +15,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -24,8 +25,10 @@ from ..processing.quality import (
     QualityIssueData,
     QualityThresholdsSpec,
     analyze_frames,
+    check_explanation,
+    check_label,
 )
-from ..utils.files import read_json
+from ..utils.files import atomic_write_text, read_json
 from . import processing_service
 from .character_service import get_animation, get_character
 from .constants import WORKING_DIR
@@ -41,6 +44,7 @@ from .models import (
 )
 from .project_manager import (
     ProjectError,
+    ProjectStorageError,
     ProjectValidationError,
     format_validation_error,
 )
@@ -525,6 +529,146 @@ def project_quality_summary(project: Project) -> ProjectQualitySummary:
     )
 
 
+_SEVERITY_RANK: dict[QualitySeverity, int] = {
+    QualitySeverity.ERROR: 0,
+    QualitySeverity.WARNING: 1,
+    QualitySeverity.INFO: 2,
+}
+
+
+def _md_inline(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _format_utc(value: datetime | None) -> str:
+    if value is None:
+        return "—"
+    moment = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _format_export_value(value: float | int | str | None) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if abs(value) >= 100:
+            return f"{value:.1f}"
+        if abs(value) >= 1:
+            return f"{value:.2f}".rstrip("0").rstrip(".")
+        return f"{value:.4f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
+def render_report_markdown(
+    project: Project,
+    character_id: str,
+    animation_id: str,
+) -> str:
+    """Render the saved quality report as a portable Markdown document."""
+    character = get_character(project, character_id)
+    animation = get_animation(character, animation_id)
+    report = animation.quality_report
+    if report is None:
+        raise ProjectValidationError("Run quality checks before exporting a report.")
+    current = report.fingerprint == animation_fingerprint(
+        project, character_id, animation_id
+    )
+    state = animation_quality_state(project, character_id, animation_id)
+
+    lines: list[str] = [
+        f"# Quality Report — {_md_inline(character.name)} / {_md_inline(animation.name)}",
+        "",
+        "> Automated checks flag potential issues for manual review only. "
+        "They do not guarantee animation quality.",
+        "",
+        f"- **Project:** {_md_inline(project.name)}",
+        f"- **Character:** {_md_inline(character.name)}",
+        f"- **Animation:** {_md_inline(animation.name)}",
+        f"- **Status:** {state.label}",
+        f"- **Report generated:** {_format_utc(report.generated_at)}",
+        f"- **Frames checked:** {report.frame_count}",
+        f"- **Issues:** {report.error_count} error(s), "
+        f"{report.warning_count} warning(s), {report.info_count} info",
+        f"- **Report fingerprint:** `{report.fingerprint}`",
+    ]
+    if not current:
+        lines.append(
+            "- **Out of date:** Yes — frames, processing settings, or quality "
+            "thresholds changed since this report was generated. Re-run checks "
+            "before relying on it."
+        )
+    if report.approved:
+        approval = f"- **Manual approval:** Approved {_format_utc(report.approved_at)}"
+        if not current:
+            approval += " (out of date — no longer counts)"
+        if report.approval_note:
+            approval += f" · Note: {_md_inline(report.approval_note)}"
+    else:
+        approval = "- **Manual approval:** Not approved"
+    lines.append(approval)
+
+    lines.extend(["", "## Thresholds", "", "| Setting | Value |", "| --- | --- |"])
+    for name, value in report.thresholds.model_dump().items():
+        lines.append(
+            f"| {name.replace('_', ' ').capitalize()} | {_format_export_value(value)} |"
+        )
+
+    issues = sorted(
+        report.issues,
+        key=lambda issue: (
+            _SEVERITY_RANK[issue.severity],
+            issue.frame_index if issue.frame_index is not None else -1,
+            issue.check,
+        ),
+    )
+    lines.extend(["", f"## Potential Issues ({len(issues)})", ""])
+    if not issues:
+        lines.append("No potential issues were detected by the automated checks.")
+    for index, issue in enumerate(issues, start=1):
+        heading = (
+            f"### {index}. [{issue.severity.label}] {check_label(issue.check)}"
+        )
+        if issue.frame_index is not None:
+            heading += f" — Frame #{issue.frame_index + 1}"
+        lines.extend(["", heading, "", _md_inline(issue.message)])
+        details: list[str] = []
+        if issue.measured_value is not None or issue.threshold is not None:
+            details.append(
+                f"Measured: {_format_export_value(issue.measured_value)} · "
+                f"Threshold: {_format_export_value(issue.threshold)}"
+            )
+        explanation = check_explanation(issue.check)
+        if explanation:
+            details.append(f"Guidance: {explanation}")
+        if details:
+            lines.append("")
+            lines.extend(f"- {detail}" for detail in details)
+    lines.extend(["", "---", "", "Generated by Animation Factory."])
+    return "\n".join(lines) + "\n"
+
+
+def export_report(
+    project: Project,
+    character_id: str,
+    animation_id: str,
+    destination: str | Path,
+) -> Path:
+    """Write the saved quality report as Markdown to ``destination`` atomically."""
+    text = render_report_markdown(project, character_id, animation_id)
+    target = Path(destination).expanduser()
+    if not target.suffix:
+        target = target.with_suffix(".md")
+    try:
+        atomic_write_text(target, text)
+    except OSError as exc:
+        raise ProjectStorageError(f"Could not write the quality report: {exc}") from exc
+    return target
+
+
 def set_approval(
     project: Project,
     character_id: str,
@@ -578,7 +722,9 @@ __all__ = [
     "analyze_animation",
     "animation_fingerprint",
     "animation_quality_state",
+    "export_report",
     "project_quality_summary",
+    "render_report_markdown",
     "report_is_current",
     "save_report",
     "set_approval",

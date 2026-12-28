@@ -516,6 +516,35 @@ class FactoryApp:
             return []
         return list(files or [])
 
+    async def pick_save_file(
+        self,
+        *,
+        dialog_title: str,
+        file_name: str,
+        allowed_extensions: Sequence[str] | None = None,
+        initial: str | None = None,
+    ) -> str | None:
+        if initial:
+            expanded = Path(initial).expanduser()
+            initial_dir = str(expanded) if expanded.is_dir() else None
+        else:
+            initial_dir = None
+        extensions = list(allowed_extensions) if allowed_extensions else None
+        try:
+            return await self.file_picker.save_file(
+                dialog_title=dialog_title,
+                file_name=file_name,
+                initial_directory=initial_dir,
+                file_type=(
+                    ft.FilePickerFileType.CUSTOM if extensions else ft.FilePickerFileType.ANY
+                ),
+                allowed_extensions=extensions,
+            )
+        except Exception as exc:  # native dialog boundary
+            logger.exception("Save file picker failed")
+            self.show_snack(f"Could not open the save dialog: {exc}", kind="error")
+            return None
+
     async def pick_project_file(self) -> str | None:
         files = await self.pick_files(
             dialog_title="Import project.json",

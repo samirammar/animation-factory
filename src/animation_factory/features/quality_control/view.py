@@ -39,6 +39,7 @@ from ...ui.components.primitives import (
     styled_text_field,
 )
 from ...ui.theme import COLORS
+from ...utils.files import slugify
 from .dialog import QualityThresholdsDialog
 
 if TYPE_CHECKING:
@@ -350,14 +351,26 @@ class QualityControlView:
             on_click=self._on_edit_thresholds,
             tooltip="Edit project-level quality check thresholds",
         )
+        header_actions: list[ft.Control] = []
+        self.export_button: ft.Control | None = None
+        if report is not None:
+            self.export_button = secondary_button(
+                "Export Report",
+                icon=ft.Icons.DOWNLOAD_OUTLINED,
+                on_click=self._on_export_report,
+                tooltip="Save this quality report as a Markdown file",
+            )
+            header_actions.append(self.export_button)
+        header_actions.extend([self.thresholds_button, self.run_button])
         header = page_header(
             "Quality Control",
             subtitle,
-            actions=[self.thresholds_button, self.run_button],
+            actions=header_actions,
         )
         self._base_controls = [
             self.char_dropdown,
             self.anim_dropdown,
+            *([self.export_button] if self.export_button is not None else []),
             self.thresholds_button,
             self.run_button,
         ]
@@ -859,6 +872,47 @@ class QualityControlView:
             "Manual approval saved." if approved else "Manual approval revoked.",
             kind="success",
         )
+
+    async def _on_export_report(self, _event: object = None) -> None:
+        if (
+            self._busy
+            or self._disposed
+            or self.project is None
+            or self.character is None
+            or self.animation is None
+            or self.animation.quality_report is None
+        ):
+            return
+        project = self.project
+        character = self.character
+        animation = self.animation
+        file_name = (
+            f"quality-report-{slugify(character.name, fallback='character')}"
+            f"-{slugify(animation.name, fallback='animation')}.md"
+        )
+        path = await self.app.pick_save_file(
+            dialog_title="Export quality report",
+            file_name=file_name,
+            allowed_extensions=["md"],
+            initial=str(project.directory) if project.directory is not None else None,
+        )
+        if not path or self._disposed:
+            return
+        try:
+            saved = await asyncio.to_thread(
+                quality_service.export_report,
+                project,
+                character.id,
+                animation.id,
+                path,
+            )
+        except (ProjectError, OSError) as exc:
+            self._set_error(str(exc))
+            self.app.page.update()
+            self.app.show_snack(str(exc), kind="error")
+            return
+        set_form_error(self._error_text, None)
+        self.app.show_snack(f"Quality report exported to {saved}", kind="success")
 
     def _on_run_checks(self, _event: object = None) -> None:
         if (

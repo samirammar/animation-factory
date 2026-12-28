@@ -26,8 +26,8 @@ First production release. Completes Milestones 1–7 in `docs/plan.md` and
   duplicate, delete, replace, rotate, flip, crop, offset/pivot overrides with
   undo/redo and content-addressed edit blobs.
 - **Quality Control**: deterministic potential-issue checks, configurable
-  thresholds, fingerprint-bound reports, staleness tracking, and manual
-  approval with notes.
+  thresholds, fingerprint-bound reports, staleness tracking, manual approval
+  with notes, and Markdown report export via a save dialog.
 - **Sprite Sheet Generator**: deterministic horizontal/vertical/grid layouts,
   spacing/margins, power-of-two padding, pixel-exact packing, metadata JSON,
   live scaled preview, and persisted sheet settings and jobs.

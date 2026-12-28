@@ -154,6 +154,10 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   metadata with generated timestamp, thresholds snapshot, fingerprint, issues
   (severity/check/frame context/message/measured value/threshold), and approval
   state/note/timestamp.
+- **Report export**: **Export Report** saves the selected animation's report as
+  a readable Markdown document (summary, thresholds, approval state, sorted
+  issues with measured values and guidance, and an out-of-date warning when
+  stale) to a location chosen in the save dialog.
 - **Staleness tracking**: reports become outdated when frames, edits, order,
   processing settings, source files, or thresholds change, shown as a warning
   banner; re-running checks creates a fresh report and clears outdated results.
@@ -329,8 +333,9 @@ and only needed when AI background removal is selected.
 11. Open **Quality Control**, choose an animation, and click **Run Checks**.
     Review potential issues with frame context, adjust **Thresholds** if needed,
     then approve manually with an optional note (errors must be resolved first;
-    warnings may be accepted with a note). The Dashboard and Animation Studio
-    display the approval/outdated state.
+    warnings may be accepted with a note). **Export Report** saves the report as
+    a Markdown file. The Dashboard and Animation Studio display the
+    approval/outdated state.
 12. Open **Sprite Sheet Generator**, choose an animation, adjust layout,
     spacing, margins, and power-of-two padding, inspect the live preview and
     warnings, then **Generate Sheet**. Files are written to

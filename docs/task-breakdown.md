@@ -309,12 +309,13 @@ guarantees.
   processing config, and thresholds; report persistence; manual
   approve/revoke with note/timestamp; stale report detection; quality state
   (`unreviewed`/`stale`/`errors`/`approved`/`warnings`/`clean`) and project
-  summary.
+  summary; Markdown report rendering and atomic file export.
 - `features/quality_control/view.py`: dedicated Quality Control navigation
   section with selectors, run/re-run checks off the UI thread (progress +
   cancel), severity summary, sorted issue cards (check explanation, measured
   value, threshold, frame context, "Inspect frame" jump into Animation Studio),
-  stale banner, manual approval card, and threshold dialog.
+  stale banner, manual approval card, **Export Report** Markdown save dialog,
+  and threshold dialog.
 - `features/quality_control/dialog.py`: project threshold editor with defaults,
   validation, atomic save, and automatic report-outdating.
 - Dashboard project facts show quality approved / outdated counts; Animation

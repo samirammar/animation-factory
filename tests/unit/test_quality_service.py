@@ -25,6 +25,7 @@ from animation_factory.core.models import (
 )
 from animation_factory.core.project_manager import (
     ProjectManager,
+    ProjectStorageError,
     ProjectValidationError,
 )
 from animation_factory.core.quality_service import QualityState
@@ -308,3 +309,74 @@ def test_approval_validation_and_threshold_models(
     quality_service.save_report(project, char_id, anim_id, error_report)
     with pytest.raises(ProjectValidationError, match="error-level"):
         quality_service.set_approval(project, char_id, anim_id, approved=True, note="try")
+
+
+def test_export_report_markdown_tracks_state_and_writes_atomically(
+    manager: ProjectManager, tmp_path: Path
+) -> None:
+    from animation_factory.core.models import QualityIssue, QualitySeverity
+
+    project, char_id, anim_id = _prepared_project(manager, tmp_path)
+    destination = tmp_path / "exports" / "quality-report"
+    with pytest.raises(ProjectValidationError, match="Run quality checks"):
+        quality_service.export_report(project, char_id, anim_id, destination)
+
+    report = quality_service.analyze_animation(project, char_id, anim_id)
+    quality_service.save_report(project, char_id, anim_id, report)
+    quality_service.set_approval(
+        project, char_id, anim_id, approved=True, note="Reviewed manually"
+    )
+    saved = quality_service.export_report(project, char_id, anim_id, destination)
+    assert saved == destination.with_suffix(".md")
+    text = saved.read_text(encoding="utf-8")
+    assert text.startswith("# Quality Report — Hero / Walk\n")
+    assert "do not guarantee animation quality" in text
+    assert f"- **Status:** {QualityState.APPROVED.label}" in text
+    assert "- **Frames checked:** 4" in text
+    assert "**Issues:** 0 error(s), 0 warning(s), 0 info" in text
+    assert f"`{report.fingerprint}`" in text
+    assert "- **Manual approval:** Approved " in text
+    assert "Note: Reviewed manually" in text
+    assert "| Min opaque ratio | 0.005 |" in text
+    assert "No potential issues were detected by the automated checks." in text
+    assert "- **Out of date:**" not in text
+
+    # A stale report with a flagged issue exports its warning and staleness.
+    stale = report.model_copy(deep=True)
+    stale.issues = [
+        QualityIssue(
+            animation_id=anim_id,
+            frame_index=2,
+            check="duplicate_frame",
+            severity=QualitySeverity.WARNING,
+            message="This frame is pixel-identical to an earlier frame.",
+            measured_value=0,
+            threshold=4,
+        )
+    ]
+    stale.approved = False
+    stale.approval_note = ""
+    stale.approved_at = None
+    quality_service.save_report(project, char_id, anim_id, stale)
+    animation = _anim(project, char_id, anim_id)
+    frame_editor_service.FrameEditorSession(project, char_id, anim_id).rotate_frames(
+        [animation.frames[0]], 90
+    )
+    assert (
+        quality_service.animation_quality_state(project, char_id, anim_id)
+        is QualityState.STALE
+    )
+
+    quality_service.export_report(project, char_id, anim_id, saved)
+    text = saved.read_text(encoding="utf-8")
+    assert f"- **Status:** {QualityState.STALE.label}" in text
+    assert "- **Out of date:** Yes" in text
+    assert "- **Manual approval:** Not approved" in text
+    assert "### 1. [Warning] Duplicate frame — Frame #3" in text
+    assert "- Measured: 0 · Threshold: 4" in text
+    assert "pixel-identical to an earlier frame" in text
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    with pytest.raises(ProjectStorageError, match="Could not write the quality report"):
+        quality_service.export_report(project, char_id, anim_id, blocker / "report.md")

@@ -135,7 +135,6 @@ class AnimationStudioView:
         self._render_lock = threading.Lock()
         self._render_limit = MAX_RENDER_CACHE
         self._prefetch_token = 0
-        self._preview_image: ft.Image | None = None
         self._highlighted = -1
         self._preview_host = ft.Container(
             expand=True,
@@ -958,7 +957,6 @@ class AnimationStudioView:
             direction=self.animation.playback_direction,
         )
         self.controller.set_current_frame(prefs.frame_index)
-        self._preview_image = None
         self._render_limit = max(
             MAX_RENDER_CACHE, min(len(self.frames), MAX_PREFETCH_FRAMES)
         )
@@ -998,7 +996,6 @@ class AnimationStudioView:
         self._loading = False
         self.frames = None
         self.controller = None
-        self._preview_image = None
         self._prefetch_token += 1
         self._set_badge(
             self._source_badge, "Preview unavailable", COLORS.error, COLORS.error_soft
@@ -1269,22 +1266,17 @@ class AnimationStudioView:
             data = self._render_frame(self.frames, index, params, self._ground_y)
             with self._render_lock:
                 self._store_render_locked(key, data)
-        # Reuse one Image control so Flet only patches its source bytes
-        # instead of recreating the widget (and blanking the preview) per frame.
-        image = self._preview_image
-        if image is None:
-            image = ft.Image(
-                src=data,
-                width=PREVIEW_WIDTH,
-                height=PREVIEW_HEIGHT,
-                fit=ft.BoxFit.CONTAIN,
-                border_radius=6,
-                gapless_playback=True,
-            )
-            self._preview_image = image
-            self._preview_host.content = image
-        else:
-            image.src = data
+        # Assign a fresh Image control: Flet 1.2 ignores in-place writes to
+        # ``Image.src`` (a required, non-Prop field), so mutating src on a
+        # reused control leaves the previous frame on screen.
+        self._preview_host.content = ft.Image(
+            src=data,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            fit=ft.BoxFit.CONTAIN,
+            border_radius=6,
+            gapless_playback=True,
+        )
         step = self.controller.position
         self._tc_frame.value = f"{index + 1}"
         self._tc_total.value = f"/ {count}"

@@ -399,16 +399,28 @@ and only needed when AI background removal is selected.
     See [`packaging/README.md`](packaging/README.md); the bundle is
     self-contained and runs without a repository checkout.
 
+## Design a character
+
+On **Characters**, press **Design with AI**, describe the character and press
+**Draw it**. Komaya has it drawn standing, side view, facing right, on a flat
+screen colour, removes the background and shows the result. **Use this
+drawing** makes it the character's first reference image, which is where
+every clip starts.
+
 ## Generate a clip
 
-Open **New clip** in the sidebar, pick a character, write one line per pose
-and press **Generate frames**. Komaya draws, cleans up and checks the frames,
-then opens the clip for review. The same clip can be rebuilt from the
-terminal:
+Open **New clip** in the sidebar, pick a character, describe the movement (or
+press a quick start such as **Run**) and press **Make clip**. Komaya makes a
+video of the character doing it, finds one clean cycle, cuts the frames,
+cleans and checks them, then opens the clip for review. The video is kept
+next to the frames. You can also give it your own video with **Use my video**.
 
-`uv run komaya build RECIPE.json --project DIR` generates, processes, checks
-and exports one clip in a single run, redrawing frames that fail the check.
-Generation uses the route set in **Settings**, **Image generation**. See
+Making videos needs a Google AI plan on the Gemini website, or a billed
+`GEMINI_API_KEY` with a Veo model chosen in **Settings**. Character drawings
+work on a free account.
+
+The same clip can be rebuilt from the terminal:
+`uv run komaya build RECIPE.json --project DIR`. See
 [docs/recipes.md](docs/recipes.md) for the recipe format.
 
 ## Data layout

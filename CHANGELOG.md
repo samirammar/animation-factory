@@ -7,6 +7,16 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Clips from video**: New clip now asks for a video of the character
+  moving (Gemini website on a Google AI plan, or a Veo model through the
+  Gemini API) or takes your own video file. Komaya finds the cleanest
+  repeating cycle, cuts the frames evenly from it, swaps flagged frames for
+  their neighbours in the video, and keeps `source.mp4`, `start_frame.png`
+  and `cut.json` next to the frames. The result shows the cut on a timeline.
+  Recipes gain a `video` block; frame recipes still work.
+- **Design with AI** (Characters): describe a character and Komaya draws it
+  standing, side view, removes the background, and saves it as the first
+  reference image.
 - **Image generation settings** (Settings, Image generation): generate key
   poses through the Gemini website in Chrome (the default, with a dedicated
   profile you sign in to once) or through an image API. The API route

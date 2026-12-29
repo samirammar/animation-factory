@@ -4,7 +4,44 @@ Most people use the **New clip** screen, which writes the recipe for you and
 saves it in the project's `recipes/` folder. This page covers the recipe file
 and the `komaya build` command, for automation or batch runs.
 
-`komaya build` takes one clip from prompts to Godot-ready files:
+`komaya build` takes one clip from a video or from prompts to Godot-ready
+files. Video is the default on the New clip screen: one continuous video
+moves more naturally than frames drawn one by one, and the frames match each
+other because they come from the same shot.
+
+## From a video
+
+1. **Video.** Komaya puts the character's first reference image, keyed, on a
+   flat screen colour (`start_frame.png`) and asks for a video that starts
+   from it. It can also use a video file you give it.
+2. **Cycle.** It keys every video frame, compares the poses and finds the
+   stretch where the movement repeats most cleanly (for a loop), or the whole
+   movement (for play once). Still frames at the start and end are skipped.
+3. **Frames.** It cuts the number of frames you asked for, evenly spread over
+   that stretch, and processes them like any other frames.
+4. **Check.** A flagged frame is swapped for its neighbour in the video.
+
+Making a video needs one of these:
+
+- **Gemini website** (the default route): the Google account signed in to
+  Komaya's browser must be on a Google AI plan. Free accounts are told to
+  upgrade, and Komaya shows that message instead of retrying.
+- **Gemini API**: set `GEMINI_API_KEY` to a key with billing, choose a Veo
+  model in Settings (Load models lists them).
+
+OpenAI has no video route.
+
+Komaya keeps the video next to the frames, in
+`working/generated/<character>/<animation>/`:
+
+| File | What it is |
+| --- | --- |
+| `source.mp4` | The video the frames were cut from. Running the build again reuses it. |
+| `start_frame.png` | The image the video was asked to start from. |
+| `cut.json` | Where the cycle starts, how long it is, which video frames were used and how well the cycle closes. |
+| `frame_0001.png`… | The cut frames. |
+
+## From prompts
 
 1. **Generate** each missing frame with the route chosen in Settings, Image
    generation (the Gemini website in Chrome, or an image API).
@@ -35,6 +72,36 @@ fills gaps and redraws flagged frames.
 
 A recipe is a JSON file. Paths are relative to the recipe file.
 
+A video recipe has a `video` block instead of `frames`:
+
+```json
+{
+  "version": 1,
+  "character": "Tock",
+  "animation": "Run",
+  "fps": 18,
+  "loop": true,
+  "frame_width": 128,
+  "frame_height": 128,
+  "references": ["refs/tock.png"],
+  "video": {
+    "motion": "running at full speed, knees driving up, arms pumping",
+    "frame_count": 8,
+    "duration_s": 8
+  }
+}
+```
+
+| `video` field | Default | Meaning |
+| --- | --- | --- |
+| `motion` | required unless `file` | What the character does. |
+| `frame_count` | 8 | Frames to cut, 2 to 64. |
+| `duration_s` | 8 | Video length to ask for: 4, 6 or 8 seconds. |
+| `file` | none | Use this video (mp4, mov, m4v or webm) instead of making one. Any flat backdrop works. |
+| `start_image` | first reference | The image the video starts from. |
+
+A frame recipe lists the frames:
+
 ```json
 {
   "version": 1,
@@ -64,7 +131,7 @@ A recipe is a JSON file. Paths are relative to the recipe file.
 | `background` | screen | Background removal. The screen key clears that colour everywhere, including gaps between arm and body, and cleans tinted edges. |
 | `style_prompt` | empty | Put before every frame's prompt. |
 | `references` | none | Images sent with every frame, such as the model sheet. |
-| `frames` | required | Each frame has a `prompt` (with an optional `pose` image) or a ready `image`. |
+| `frames` | required without `video` | Each frame has a `prompt` (with an optional `pose` image) or a ready `image`. |
 | `regenerate_on` | `["error"]` | Which quality issue levels cause a redraw. Add `"warning"` to be stricter. |
 
 Generated frames are saved in `working/generated/<character>/<animation>/` in

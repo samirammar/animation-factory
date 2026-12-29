@@ -292,6 +292,20 @@ def screen_prompt(color: str) -> str:
     )
 
 
+def reference_prompt(has_references: bool, has_pose: bool) -> str:
+    """Say what the attached images are for, so Gemini doesn't copy their pose."""
+    lines = []
+    if has_references:
+        lines.append(
+            "The first attached images are the character's model sheet. Draw the same character: "
+            "same face, outfit, colors and proportions. Use them only for how the character looks. "
+            "Do not copy their pose; draw the new pose described here."
+        )
+    if has_pose:
+        lines.append("The last attached image is a stick figure. Match its pose exactly.")
+    return " ".join(lines)
+
+
 def resolve_screen_color(recipe: ClipRecipe, base: Path, log: Log = logger.info) -> ClipRecipe:
     """Fix the screen colour for this run; "auto" measures the reference images."""
     if recipe.background.mode is not BackgroundRemovalMode.SCREEN:
@@ -317,7 +331,11 @@ def _generate_frame(
     attempts: int,
 ) -> None:
     frame = recipe.frames[index]
-    parts = [recipe.style_prompt.strip(), frame.prompt.strip()]
+    parts = [
+        reference_prompt(bool(recipe.references), bool(frame.pose)),
+        recipe.style_prompt.strip(),
+        f"Pose: {frame.prompt.strip()}",
+    ]
     if recipe.background.mode is BackgroundRemovalMode.SCREEN:
         parts.append(screen_prompt(recipe.background.color))
     prompt = "\n\n".join(part for part in parts if part)

@@ -9,10 +9,12 @@ from PIL import Image
 
 from animation_factory.core import character_service, recipe_service
 from animation_factory.core.models import GenerationRoute, GenerationSettings
+from animation_factory.core.pipeline_service import ClipRecipe, FrameRecipe, VideoCut
 from animation_factory.features.new_clip.view import (
     ClipDraft,
-    FrameDraft,
+    draft_for,
     draft_to_recipe,
+    phase_for,
     recipe_to_draft,
     route_description,
 )
@@ -31,53 +33,107 @@ def project(manager, tmp_path: Path):
 def _draft(project, **changes) -> ClipDraft:
     draft = ClipDraft(
         character_id=project.characters[0].id,
-        name="Run start",
-        frames=[FrameDraft("Leaning forward."), FrameDraft("First push.")],
+        name="Run",
+        motion="running at full speed",
     )
     for key, value in changes.items():
         setattr(draft, key, value)
     return draft
 
 
-def test_draft_becomes_a_recipe_with_the_characters_references(project) -> None:
-    recipe = draft_to_recipe(project, _draft(project, fps=18, loop=False, screen="#FF00FF"))
-    assert recipe.character == "Ahmose" and recipe.animation == "Run start"
+def test_draft_becomes_a_video_recipe_with_the_characters_references(project) -> None:
+    recipe = draft_to_recipe(
+        project, _draft(project, fps=18, loop=False, screen="#FF00FF", frame_count=10, duration=6)
+    )
+    assert recipe.character == "Ahmose" and recipe.animation == "Run"
     assert recipe.fps == 18 and recipe.loop is False and recipe.screen_color == "#FF00FF"
     assert recipe.references == project.characters[0].reference_images
-    assert [f.prompt for f in recipe.frames] == ["Leaning forward.", "First push."]
+    assert recipe.frames == []
+    assert recipe.video is not None
+    assert (recipe.video.motion, recipe.video.frame_count, recipe.video.duration_s) == (
+        "running at full speed",
+        10,
+        6,
+    )
+    assert recipe.video.file is None
 
 
-def test_blank_frames_are_skipped_and_problems_are_explained(project) -> None:
-    draft = _draft(project)
-    draft.frames.append(FrameDraft())
-    assert len(draft_to_recipe(project, draft).frames) == 2
+def test_problems_are_explained_in_plain_words(project, manager, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="name"):
         draft_to_recipe(project, _draft(project, name="  "))
-    with pytest.raises(ValueError, match="at least one frame"):
-        draft_to_recipe(project, _draft(project, frames=[FrameDraft()]))
-    with pytest.raises(ValueError, match="Frame 1 needs"):
-        draft_to_recipe(project, _draft(project, frames=[FrameDraft("", pose="p.png")]))
+    with pytest.raises(ValueError, match="Describe what the character does"):
+        draft_to_recipe(project, _draft(project, motion=""))
+    with pytest.raises(ValueError, match="Choose the video file"):
+        draft_to_recipe(project, _draft(project, source="file"))
+    bare = manager.create_project("Bare", parent_dir=tmp_path / "bare")
+    character_service.add_character(bare, name="Nobody")
+    with pytest.raises(ValueError, match="no reference image yet"):
+        draft_to_recipe(bare, ClipDraft(character_id=bare.characters[0].id, name="Run", motion="run"))
 
 
-def test_saved_recipe_loads_back_into_the_same_draft(project, tmp_path: Path) -> None:
-    pose = tmp_path / "guide.png"
-    Image.new("RGBA", (16, 16), (0, 0, 0, 255)).save(pose)
-    relative = recipe_service.import_pose_guide(project, project.characters[0].id, pose)
-    assert (Path(project.directory) / relative).is_file() and pose.is_file()
-    draft = _draft(project, frames=[FrameDraft("Leaning forward.", pose=relative)])
+def test_a_video_file_needs_no_motion_or_reference(project, tmp_path: Path) -> None:
+    clip = tmp_path / "take.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    relative = recipe_service.import_video(project, project.characters[0].id, clip)
+    assert relative.startswith("sources/characters/") and relative.endswith("take.mp4")
+    assert (Path(project.directory) / relative).is_file() and clip.is_file()
+    recipe = draft_to_recipe(project, _draft(project, motion="", source="file", video_file=relative))
+    assert recipe.video is not None and recipe.video.file == relative
+    with pytest.raises(Exception, match="mp4"):
+        recipe_service.import_video(project, project.characters[0].id, tmp_path / "notes.txt")
+
+
+def test_saved_recipe_loads_back_into_the_same_draft(project) -> None:
+    draft = _draft(project, frame_count=12, duration=4, style="Crisp outlines")
     path = recipe_service.save_recipe(project, draft_to_recipe(project, draft))
-    assert path == recipe_service.recipe_path(project, "Ahmose", "Run start")
+    assert path == recipe_service.recipe_path(project, "Ahmose", "Run")
     saved = recipe_service.list_recipes(project)
     assert [item.path for item in saved] == [path]
     loaded = recipe_to_draft(project, saved[0].recipe)
-    assert loaded.name == "Run start" and loaded.frames[0].pose == relative
-    assert loaded.character_id == project.characters[0].id
+    assert (loaded.name, loaded.motion, loaded.frame_count, loaded.duration, loaded.style) == (
+        "Run",
+        "running at full speed",
+        12,
+        4,
+        "Crisp outlines",
+    )
+    assert loaded.source == "generate" and loaded.character_id == project.characters[0].id
+
+
+def test_an_older_frame_by_frame_clip_opens_as_a_motion(project) -> None:
+    old = ClipRecipe(
+        character="Ahmose",
+        animation="Wave",
+        frames=[FrameRecipe(prompt="Arm down."), FrameRecipe(prompt="Arm up.")],
+    )
+    draft = recipe_to_draft(project, old)
+    assert draft.motion == "Arm down; Arm up"
+    assert draft.frame_count == 2 and draft.source == "generate"
 
 
 def test_route_description_is_plain() -> None:
-    assert route_description(GenerationSettings()) == "Gemini website, in a visible Chrome window"
-    api = GenerationSettings(route=GenerationRoute.API, model="gpt-image-2.5-flare")
-    assert route_description(api) == "Gemini API, gpt-image-2.5-flare"
+    assert route_description(GenerationSettings()).startswith("Gemini website (Veo), in a visible Chrome window")
+    assert "Google AI plan" in route_description(GenerationSettings())
+    api = GenerationSettings(route=GenerationRoute.API, video_model="veo-3.1-fast-generate-preview")
+    assert route_description(api) == "Gemini API, veo-3.1-fast-generate-preview"
+
+
+def test_log_lines_move_the_step_tracker() -> None:
+    assert phase_for("Asking for the video (8 seconds)…") == "video"
+    assert phase_for("Using the video take.mp4.") == "video"
+    assert phase_for("Reading the video and looking for a clean cycle…") == "cycle"
+    assert phase_for("Found a repeating cycle of 0.67 s (12 video frames, 100% loop match) and cut 8 frames from it.") == "frames"
+    assert phase_for("Processing and checking (round 1)…") == "check"
+    assert phase_for("Building the sprite sheet…") is None
+
+
+def test_cut_description_reads_well() -> None:
+    cut = VideoCut(Path("source.mp4"), 24.0, [10, 13, 16], total=192, cycle_start=10, cycle_period=9, match_percent=97)
+    assert cut.describe() == (
+        "Found a repeating cycle of 0.38 s (9 video frames, 97% loop match) and cut 3 frames from it."
+    )
+    spread = VideoCut(Path("source.mp4"), 24.0, [0, 50, 100])
+    assert spread.describe().startswith("No clean repeat was found")
 
 
 def test_thumbnail_keys_out_a_screen_and_crops(tmp_path: Path) -> None:
@@ -95,3 +151,12 @@ def test_thumbnail_keys_out_a_screen_and_crops(tmp_path: Path) -> None:
     assert thumb.getpixel((2, 50))[3] == 0  # green is gone
     box = thumb.getchannel("A").getbbox()
     assert box[3] - box[1] >= 98  # the figure fills the tile height
+
+
+def test_a_new_draft_starts_from_the_project_and_character(project) -> None:
+    project.default_fps = 18
+    project.characters[0].art_style = "flat cartoon"
+    draft = draft_for(project)
+    assert draft.fps == 18
+    assert draft.style == "flat cartoon"
+    assert draft.character_id == project.characters[0].id

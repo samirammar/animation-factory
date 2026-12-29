@@ -719,13 +719,15 @@ class GenerationSettings(BaseModel):
     route: GenerationRoute = GenerationRoute.BROWSER
     provider: ImageProvider = ImageProvider.GEMINI
     model: str = Field(default="", max_length=200)
+    # Video model for the API route (Google Veo); clips are cut from its videos.
+    video_model: str = Field(default="", max_length=200)
     browser_url: str = Field(default="https://gemini.google.com/app", max_length=500)
     browser_profile_dir: Path | None = None
     # Show the Chrome window while generating; off runs it in the background.
     browser_visible: bool = True
     max_attempts: int = Field(default=3, ge=1, le=10)
 
-    @field_validator("model")
+    @field_validator("model", "video_model")
     @classmethod
     def _strip_model(cls, value: str) -> str:
         value = value.strip()

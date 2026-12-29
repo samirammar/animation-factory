@@ -11,6 +11,12 @@ Two routes, picked in Settings (``AppSettings.generation``):
   Model names change often, so none is hard-coded: ``list_models`` asks the
   provider for its current image models.
 
+Clips can also be cut from a generated **video** (``VideoGenerator``): the
+browser route asks the Gemini website for a video (Veo, needs a Google AI
+plan on that account), the API route calls Google's Veo models
+(``predictLongRunning``). OpenAI retired its video API, so it has no video
+route.
+
 API keys are read from environment variables only and are never stored in
 settings or logged.
 """
@@ -30,7 +36,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -83,6 +89,54 @@ class ImageGenerator(Protocol):
     def generate(self, request: GenerationRequest) -> bytes:
         """Return the generated image as PNG bytes."""
         ...
+
+
+VIDEO_DURATIONS = (4, 6, 8)
+VIDEO_ASPECTS = ("16:9", "9:16")
+# Video jobs take minutes; Veo usually needs 1-6, a busy website longer.
+VIDEO_TIMEOUT_S = 900.0
+
+
+@dataclass(frozen=True)
+class VideoRequest:
+    """Animate ``image`` (the first frame) as ``prompt`` describes.
+
+    ``last_frame`` asks the model to end on that image; giving the start
+    image again makes the video come back to where it began, which helps
+    loops. Only the API route can honour it.
+    """
+
+    prompt: str
+    image: Path | None = None
+    last_frame: Path | None = None
+    duration_s: int = 8
+    aspect_ratio: str = "16:9"
+
+    def __post_init__(self) -> None:
+        if not self.prompt.strip():
+            raise GenerationError("The prompt is empty.")
+        for path in (self.image, self.last_frame):
+            if path is not None and not Path(path).is_file():
+                raise GenerationError(f"Image not found: {path}")
+        if self.last_frame is not None and self.image is None:
+            raise GenerationError("A last frame needs a first frame too.")
+        if self.duration_s not in VIDEO_DURATIONS:
+            raise GenerationError("Video length must be 4, 6 or 8 seconds.")
+        if self.aspect_ratio not in VIDEO_ASPECTS:
+            raise GenerationError("Video shape must be 16:9 or 9:16.")
+
+
+class VideoGenerator(Protocol):
+    def generate_video(self, request: VideoRequest) -> bytes:
+        """Return the generated video as MP4 (or WebM) bytes."""
+        ...
+
+
+def check_video(data: bytes) -> bytes:
+    """Make sure ``data`` looks like an MP4/MOV or WebM file."""
+    if len(data) > 12 and (data[4:8] == b"ftyp" or data[:4] == b"\x1a\x45\xdf\xa3"):
+        return data
+    raise GenerationError("The returned file is not a video.")
 
 
 # --------------------------------------------------------------------- HTTP
@@ -259,6 +313,105 @@ class GeminiApiGenerator:
         return sorted(set(found))
 
 
+def _inline_image(path: Path) -> dict:
+    return {
+        "inlineData": {
+            "mimeType": _mime(Path(path)),
+            "data": base64.b64encode(Path(path).read_bytes()).decode("ascii"),
+        }
+    }
+
+
+class GeminiVeoGenerator:
+    """Google Veo through the Gemini API: start a job, poll it, download the video."""
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        *,
+        http: HttpClient | None = None,
+        base_url: str = GEMINI_BASE_URL,
+        poll_s: float = 10.0,
+        timeout_s: float = VIDEO_TIMEOUT_S,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not model:
+            raise GenerationError("Choose a video model in Settings first.")
+        self.model = model
+        self._key = api_key
+        self._http = http or UrllibClient()
+        self._base = base_url.rstrip("/")
+        self._poll_s = poll_s
+        self._timeout_s = timeout_s
+        self._sleep = sleep
+        self._clock = clock
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-goog-api-key": self._key, "Content-Type": "application/json"}
+
+    def generate_video(self, request: VideoRequest) -> bytes:
+        instance: dict = {"prompt": request.prompt}
+        parameters: dict = {
+            "aspectRatio": request.aspect_ratio,
+            "durationSeconds": str(request.duration_s),
+        }
+        if request.image is not None:
+            instance["image"] = _inline_image(request.image)
+            parameters["personGeneration"] = "allow_adult"
+        if request.last_frame is not None:
+            instance["lastFrame"] = _inline_image(request.last_frame)
+        status, payload = self._http.request(
+            "POST",
+            f"{self._base}/v1beta/models/{self.model}:predictLongRunning",
+            headers=self._headers(),
+            body=json.dumps({"instances": [instance], "parameters": parameters}).encode("utf-8"),
+        )
+        operation = _json_or_error(status, payload, "Veo")
+        name = operation.get("name")
+        if not name:
+            raise GenerationError("Veo did not start a video job.")
+        deadline = self._clock() + self._timeout_s
+        while not operation.get("done"):
+            if self._clock() > deadline:
+                raise GenerationError("Veo did not finish the video in time.")
+            self._sleep(self._poll_s)
+            status, payload = self._http.request(
+                "GET", f"{self._base}/v1beta/{name}", headers={"x-goog-api-key": self._key}
+            )
+            operation = _json_or_error(status, payload, "Veo")
+        if operation.get("error"):
+            message = (operation["error"] or {}).get("message") or "unknown error"
+            raise GenerationError(f"Veo could not make the video: {message}")
+        result = (operation.get("response") or {}).get("generateVideoResponse") or {}
+        samples = result.get("generatedSamples") or []
+        uri = ((samples[0] if samples else {}).get("video") or {}).get("uri")
+        if not uri:
+            reasons = result.get("raiMediaFilteredReasons") or []
+            detail = f" It said: {' '.join(map(str, reasons))[:200]}" if reasons else ""
+            raise GenerationError(f"Veo returned no video.{detail}")
+        status, data = self._http.request("GET", uri, headers={"x-goog-api-key": self._key})
+        if status >= 400:
+            raise GenerationError(f"Could not download the video from Veo (HTTP {status}).")
+        return check_video(data)
+
+    def list_models(self) -> list[str]:
+        status, payload = self._http.request(
+            "GET",
+            f"{self._base}/v1beta/models?pageSize=1000",
+            headers={"x-goog-api-key": self._key},
+        )
+        data = _json_or_error(status, payload, "Gemini")
+        found = []
+        for entry in data.get("models") or []:
+            name = str(entry.get("name", "")).removeprefix("models/")
+            methods = entry.get("supportedGenerationMethods") or []
+            if name and "veo" in name.lower() and "predictLongRunning" in methods:
+                found.append(name)
+        return sorted(set(found))
+
+
 # ----------------------------------------------------------------- OpenAI
 
 
@@ -339,6 +492,7 @@ class OpenAIApiGenerator:
 _GEMINI_FILE_INPUT = 'input[type=file][accept="image/*,video/*"]'
 _GEMINI_TEXTBOX = 'div.ql-editor[role="textbox"]'
 _GEMINI_IMAGE = "img.image"
+_GEMINI_VIDEO = "video"
 _GEMINI_REPLY = "message-content"
 # A text-only reply that stops changing for this long means no image is coming.
 REPLY_SETTLE_S = 30.0
@@ -367,8 +521,23 @@ def browser_profile_dir(settings: GenerationSettings, data_dir: Path) -> Path:
     return settings.browser_profile_dir or (Path(data_dir) / BROWSER_PROFILE_FOLDER)
 
 
-class BrowserGenerator:
-    """Send one request through the Gemini website in a dedicated Chrome profile."""
+# Words Gemini uses when an account may not make videos.
+_VIDEO_PLAN_WORDS = ("upgrade", "google ai plan", "ai pro", "ai ultra", "subscription", "ترقية", "اشتراك")
+VIDEO_NEEDS_PLAN = (
+    "Gemini's website makes videos only for accounts on a Google AI plan. Upgrade the "
+    "Google account signed in to Komaya's browser, or switch Settings to the API route "
+    "with a Veo video model."
+)
+_FETCH_AS_BASE64_JS = (
+    "async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);"
+    " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
+    " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
+    " return btoa(s); }"
+)
+
+
+class _GeminiBrowser:
+    """Shared Chrome + Gemini page handling for the image and video routes."""
 
     def __init__(
         self, url: str, profile_dir: Path, *, visible: bool = True, timeout_s: float = BROWSER_TIMEOUT_S
@@ -393,50 +562,43 @@ class BrowserGenerator:
         except Exception as exc:  # Playwright raises its own Error type
             raise GenerationError(f"Could not start Google Chrome: {exc}") from exc
 
-    def generate(self, request: GenerationRequest) -> bytes:
-        with _sync_playwright()() as pw:
-            context = self._launch(pw)
-            try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto(self.url)
-                try:
-                    page.locator(_GEMINI_TEXTBOX).wait_for(timeout=30_000)
-                except Exception as exc:
-                    raise GenerationError(
-                        "Gemini's prompt box did not appear. Sign in first from "
-                        "Settings, Image generation, Open browser to sign in."
-                    ) from exc
-                before = page.locator(_GEMINI_IMAGE).count()
-                replies_before = page.locator(_GEMINI_REPLY).count()
-                if request.images:
-                    page.locator(_GEMINI_FILE_INPUT).set_input_files([str(p) for p in request.images])
-                    page.wait_for_timeout(3000 + 1500 * len(request.images))
-                page.locator(_GEMINI_TEXTBOX).fill(request.prompt)
-                page.keyboard.press("Enter")
-                deadline = time.monotonic() + self.timeout_s
-                last_reply, quiet_since = "", time.monotonic()
-                while page.locator(_GEMINI_IMAGE).count() <= before:
-                    now = time.monotonic()
-                    if now > deadline:
-                        raise GenerationError(
-                            "Gemini did not return an image in time." + self._explain(page)
-                        )
-                    reply = self._new_reply(page, replies_before)
-                    if reply != last_reply:
-                        last_reply, quiet_since = reply, now
-                    elif reply and now - quiet_since > REPLY_SETTLE_S:
-                        # Gemini answered in words only (a refusal or an error).
-                        raise GenerationError(
-                            "Gemini replied without an image." + self._explain(page)
-                        )
-                    page.wait_for_timeout(3000)
-                page.wait_for_timeout(4000)  # let the full-size image finish loading
-                data_url = page.evaluate(_SAVE_LAST_IMAGE_JS)
-            finally:
-                context.close()
-        if not isinstance(data_url, str) or "," not in data_url:
-            raise GenerationError("Could not read the image from the Gemini page.")
-        return to_png(base64.b64decode(data_url.split(",", 1)[1]))
+    def _open(self, context):
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto(self.url)
+        try:
+            page.locator(_GEMINI_TEXTBOX).wait_for(timeout=30_000)
+        except Exception as exc:
+            raise GenerationError(
+                "Gemini's prompt box did not appear. Sign in first from "
+                "Settings, Image generation, Open browser to sign in."
+            ) from exc
+        return page
+
+    def _send(self, page, prompt: str, images: Sequence[Path]) -> None:
+        if images:
+            page.locator(_GEMINI_FILE_INPUT).set_input_files([str(p) for p in images])
+            page.wait_for_timeout(3000 + 1500 * len(images))
+        page.locator(_GEMINI_TEXTBOX).fill(prompt)
+        page.keyboard.press("Enter")
+
+    def _wait_for(self, page, selector: str, before: int, replies_before: int, what: str) -> None:
+        """Wait until a new ``selector`` element appears; fail fast on a words-only reply."""
+        deadline = time.monotonic() + self.timeout_s
+        last_reply, quiet_since = "", time.monotonic()
+        while page.locator(selector).count() <= before:
+            now = time.monotonic()
+            if now > deadline:
+                raise GenerationError(f"Gemini did not return {what} in time." + self._explain(page))
+            reply = self._new_reply(page, replies_before)
+            if reply != last_reply:
+                last_reply, quiet_since = reply, now
+            elif reply and now - quiet_since > REPLY_SETTLE_S:
+                # Gemini answered in words only (a refusal, an error or an upsell).
+                self._raise_words_only(page, reply, what)
+            page.wait_for_timeout(3000)
+
+    def _raise_words_only(self, page, reply: str, what: str) -> None:
+        raise GenerationError(f"Gemini replied without {what}." + self._explain(page))
 
     @staticmethod
     def _new_reply(page, replies_before: int) -> str:
@@ -471,7 +633,7 @@ class BrowserGenerator:
         Sign-in deliberately happens in a normal Chrome window, not one driven
         by Playwright: Google refuses sign-in from automated browsers, and the
         user should type their password into real Chrome themselves. The
-        saved session is then reused by :meth:`generate`.
+        saved session is then reused by the generators.
         """
         chrome = find_chrome()
         if chrome is None:
@@ -492,6 +654,90 @@ class BrowserGenerator:
         except OSError as exc:
             raise GenerationError(f"Could not start Google Chrome: {exc}") from exc
         process.wait()
+
+
+class BrowserGenerator(_GeminiBrowser):
+    """Send one image request through the Gemini website in a dedicated Chrome profile."""
+
+    def generate(self, request: GenerationRequest) -> bytes:
+        with _sync_playwright()() as pw:
+            context = self._launch(pw)
+            try:
+                page = self._open(context)
+                before = page.locator(_GEMINI_IMAGE).count()
+                replies_before = page.locator(_GEMINI_REPLY).count()
+                self._send(page, request.prompt, request.images)
+                self._wait_for(page, _GEMINI_IMAGE, before, replies_before, "an image")
+                page.wait_for_timeout(4000)  # let the full-size image finish loading
+                data_url = page.evaluate(_SAVE_LAST_IMAGE_JS)
+            finally:
+                context.close()
+        if not isinstance(data_url, str) or "," not in data_url:
+            raise GenerationError("Could not read the image from the Gemini page.")
+        return to_png(base64.b64decode(data_url.split(",", 1)[1]))
+
+
+def video_plan_reply(reply: str) -> bool:
+    """True when Gemini's words say the account needs a paid plan for video."""
+    text = reply.casefold()
+    return ("video" in text or "فيديو" in text) and any(word in text for word in _VIDEO_PLAN_WORDS)
+
+
+class BrowserVideoGenerator(_GeminiBrowser):
+    """Ask the Gemini website for a video (Veo) from a start image.
+
+    The website cannot take a last frame, so ``last_frame`` is ignored here;
+    the cycle finder copes with videos that do not end where they began.
+    """
+
+    def __init__(self, url: str, profile_dir: Path, *, visible: bool = True, timeout_s: float = VIDEO_TIMEOUT_S) -> None:
+        super().__init__(url, profile_dir, visible=visible, timeout_s=timeout_s)
+
+    def _raise_words_only(self, page, reply: str, what: str) -> None:
+        if video_plan_reply(reply):
+            raise GenerationError(VIDEO_NEEDS_PLAN + self._explain(page))
+        super()._raise_words_only(page, reply, what)
+
+    def generate_video(self, request: VideoRequest) -> bytes:
+        images = [request.image] if request.image is not None else []
+        with _sync_playwright()() as pw:
+            context = self._launch(pw)
+            try:
+                page = self._open(context)
+                before = page.locator(_GEMINI_VIDEO).count()
+                replies_before = page.locator(_GEMINI_REPLY).count()
+                self._send(page, request.prompt, images)
+                self._wait_for(page, _GEMINI_VIDEO, before, replies_before, "a video")
+                data = self._read_last_video(page, context)
+            finally:
+                context.close()
+        return check_video(data)
+
+    def _read_last_video(self, page, context) -> bytes:
+        deadline = time.monotonic() + 60
+        src = ""
+        while time.monotonic() < deadline:
+            src = page.evaluate(
+                "() => { const v = [...document.querySelectorAll('video')].pop();"
+                " return v ? (v.currentSrc || v.src || (v.querySelector('source') || {}).src || '') : ''; }"
+            )
+            if src:
+                break
+            page.wait_for_timeout(2000)
+        if not src:
+            raise GenerationError("Gemini showed a video but its file could not be found." + self._explain(page))
+        if not src.startswith("blob:"):
+            try:  # same cookies as the page, no CORS limits
+                response = context.request.get(src, timeout=120_000)
+                if response.ok:
+                    return response.body()
+            except Exception:  # noqa: BLE001 - fall back to fetching inside the page
+                pass
+        try:
+            encoded = page.evaluate(_FETCH_AS_BASE64_JS, src)
+        except Exception as exc:  # noqa: BLE001 - Playwright error types vary
+            raise GenerationError(f"Could not download the video from Gemini: {exc}") from exc
+        return base64.b64decode(encoded)
 
 
 _CHROME_PATHS = (
@@ -555,6 +801,60 @@ def list_models(
     """Image models the provider offers right now (needs the API key; free)."""
     probe = settings.model_copy(update={"model": settings.model or "probe"})
     return make_api_client(probe, env=env, http=http).list_models()
+
+
+VIDEO_NEEDS_GEMINI = (
+    "OpenAI has retired its video API. Choose Gemini as the provider in Settings "
+    "to make videos with a Veo model, or use the browser route."
+)
+
+
+def make_video_generator(
+    settings: GenerationSettings,
+    data_dir: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    http: HttpClient | None = None,
+) -> VideoGenerator:
+    """The video maker for the route chosen in Settings."""
+    if settings.route is GenerationRoute.BROWSER:
+        return BrowserVideoGenerator(
+            settings.browser_url,
+            browser_profile_dir(settings, data_dir),
+            visible=settings.browser_visible,
+        )
+    if settings.provider is not ImageProvider.GEMINI:
+        raise GenerationError(VIDEO_NEEDS_GEMINI)
+    return GeminiVeoGenerator(settings.video_model, _api_key(settings.provider, env), http=http)
+
+
+def list_video_models(
+    settings: GenerationSettings,
+    *,
+    env: Mapping[str, str] | None = None,
+    http: HttpClient | None = None,
+) -> list[str]:
+    """Veo models the Gemini API offers right now (needs the API key; free)."""
+    if settings.provider is not ImageProvider.GEMINI:
+        raise GenerationError(VIDEO_NEEDS_GEMINI)
+    return GeminiVeoGenerator("probe", _api_key(settings.provider, env), http=http).list_models()
+
+
+def generate_video_with_retries(
+    generator: VideoGenerator, request: VideoRequest, attempts: int
+) -> bytes:
+    """Try up to ``attempts`` times; a missing plan or key is not retried."""
+    last: GenerationError | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return generator.generate_video(request)
+        except GenerationError as exc:
+            last = exc
+            logger.warning("Video attempt %d/%d failed: %s", attempt, attempts, exc)
+            if str(exc).startswith((VIDEO_NEEDS_PLAN, VIDEO_NEEDS_GEMINI, "No API key")):
+                break
+    assert last is not None
+    raise last
 
 
 def generate_with_retries(

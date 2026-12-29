@@ -169,3 +169,160 @@ def test_browser_window_setting_reaches_the_generator(tmp_path) -> None:
     shown = gs.make_generator(GenerationSettings(), tmp_path)
     hidden = gs.make_generator(GenerationSettings(browser_visible=False), tmp_path)
     assert shown.visible is True and hidden.visible is False
+
+
+# ------------------------------------------------------------------- video
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 256
+
+
+def _veo(http: FakeHttp, **kwargs) -> gs.GeminiVeoGenerator:
+    return gs.GeminiVeoGenerator("veo-3.1-fast-generate-preview", "secret", http=http, sleep=lambda _s: None, **kwargs)
+
+
+def test_veo_starts_a_job_polls_it_and_downloads_the_video(ref: Path) -> None:
+    http = FakeHttp(
+        (200, {"name": "models/veo/operations/op1"}),
+        (200, {"name": "models/veo/operations/op1", "done": False}),
+        (
+            200,
+            {
+                "name": "models/veo/operations/op1",
+                "done": True,
+                "response": {"generateVideoResponse": {"generatedSamples": [{"video": {"uri": "https://files.example/v1?alt=media"}}]}},
+            },
+        ),
+        (200, MP4),
+    )
+    data = _veo(http).generate_video(gs.VideoRequest("Running in place.", image=ref, duration_s=6))
+    assert data == MP4
+    start = http.calls[0]
+    assert start["url"].endswith("/v1beta/models/veo-3.1-fast-generate-preview:predictLongRunning")
+    assert start["headers"]["x-goog-api-key"] == "secret"
+    body = json.loads(start["body"])
+    instance = body["instances"][0]
+    assert instance["prompt"] == "Running in place."
+    assert base64.b64decode(instance["image"]["inlineData"]["data"]) == ref.read_bytes()
+    assert "lastFrame" not in instance
+    assert body["parameters"] == {"aspectRatio": "16:9", "durationSeconds": "6", "personGeneration": "allow_adult"}
+    assert http.calls[1]["url"].endswith("/v1beta/models/veo/operations/op1")
+    assert http.calls[3]["url"] == "https://files.example/v1?alt=media"
+    assert "secret" not in http.calls[3]["url"]  # the key travels in a header only
+
+
+def test_veo_errors_are_explained(ref: Path) -> None:
+    failed = FakeHttp(
+        (200, {"name": "op"}),
+        (200, {"name": "op", "done": True, "error": {"message": "quota exceeded"}}),
+    )
+    with pytest.raises(gs.GenerationError, match="quota exceeded"):
+        _veo(failed).generate_video(gs.VideoRequest("Run.", image=ref))
+    filtered = FakeHttp(
+        (200, {"name": "op", "done": True, "response": {"generateVideoResponse": {"raiMediaFilteredReasons": ["blocked person"]}}}),
+    )
+    with pytest.raises(gs.GenerationError, match="blocked person"):
+        _veo(filtered).generate_video(gs.VideoRequest("Run.", image=ref))
+    refused = FakeHttp((403, {"error": {"message": "billing required"}}))
+    with pytest.raises(gs.GenerationError, match="billing required"):
+        _veo(refused).generate_video(gs.VideoRequest("Run."))
+    not_video = FakeHttp(
+        (200, {"name": "op", "done": True, "response": {"generateVideoResponse": {"generatedSamples": [{"video": {"uri": "https://x"}}]}}}),
+        (200, b"<html>sign in</html>"),
+    )
+    with pytest.raises(gs.GenerationError, match="not a video"):
+        _veo(not_video).generate_video(gs.VideoRequest("Run."))
+
+
+def test_veo_gives_up_after_its_time_limit(ref: Path) -> None:
+    ticks = iter(range(0, 10_000, 100))
+    http = FakeHttp((200, {"name": "op"}), *[(200, {"name": "op", "done": False})] * 20)
+    generator = _veo(http, timeout_s=250, clock=lambda: next(ticks))
+    with pytest.raises(gs.GenerationError, match="in time"):
+        generator.generate_video(gs.VideoRequest("Run.", image=ref))
+
+
+def test_only_veo_models_are_listed() -> None:
+    http = FakeHttp(
+        (
+            200,
+            {
+                "models": [
+                    {"name": "models/veo-3.1-generate-preview", "supportedGenerationMethods": ["predictLongRunning"]},
+                    {"name": "models/veo-2.0-generate-001", "supportedGenerationMethods": ["predictLongRunning"]},
+                    {"name": "models/gemini-3.1-flash-image-preview", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/imagen-4", "supportedGenerationMethods": ["predict"]},
+                ]
+            },
+        )
+    )
+    settings = GenerationSettings(route=GenerationRoute.API)
+    assert gs.list_video_models(settings, env={"GEMINI_API_KEY": "k"}, http=http) == [
+        "veo-2.0-generate-001",
+        "veo-3.1-generate-preview",
+    ]
+
+
+def test_video_requests_are_checked(ref: Path, tmp_path: Path) -> None:
+    with pytest.raises(gs.GenerationError, match="empty"):
+        gs.VideoRequest("  ")
+    with pytest.raises(gs.GenerationError, match="4, 6 or 8"):
+        gs.VideoRequest("Run.", duration_s=5)
+    with pytest.raises(gs.GenerationError, match="16:9 or 9:16"):
+        gs.VideoRequest("Run.", aspect_ratio="1:1")
+    with pytest.raises(gs.GenerationError, match="not found"):
+        gs.VideoRequest("Run.", image=tmp_path / "missing.png")
+    with pytest.raises(gs.GenerationError, match="first frame"):
+        gs.VideoRequest("Run.", last_frame=ref)
+    assert gs.check_video(MP4) == MP4
+    assert gs.check_video(b"\x1a\x45\xdf\xa3" + b"\x00" * 20)  # WebM
+
+
+def test_video_routes_follow_the_settings(tmp_path: Path) -> None:
+    browser = gs.make_video_generator(GenerationSettings(browser_visible=False), tmp_path)
+    assert isinstance(browser, gs.BrowserVideoGenerator) and browser.visible is False
+    assert browser.timeout_s == gs.VIDEO_TIMEOUT_S
+    api = GenerationSettings(route=GenerationRoute.API, video_model="veo-3.1-generate-preview")
+    veo = gs.make_video_generator(api, tmp_path, env={"GEMINI_API_KEY": "k"})
+    assert isinstance(veo, gs.GeminiVeoGenerator) and veo.model == "veo-3.1-generate-preview"
+    with pytest.raises(gs.GenerationError, match="video model"):
+        gs.make_video_generator(api.model_copy(update={"video_model": ""}), tmp_path, env={"GEMINI_API_KEY": "k"})
+    openai = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.OPENAI, video_model="sora-2")
+    with pytest.raises(gs.GenerationError, match="retired"):
+        gs.make_video_generator(openai, tmp_path, env={"OPENAI_API_KEY": "k"})
+    with pytest.raises(gs.GenerationError, match="No API key"):
+        gs.make_video_generator(api, tmp_path, env={})
+
+
+def test_gemini_upsell_replies_are_recognised() -> None:
+    assert gs.video_plan_reply("To create videos, upgrade to a Google AI plan.")
+    assert gs.video_plan_reply("لإنشاء فيديو، يرجى الترقية")
+    assert not gs.video_plan_reply("I encountered an error doing what you asked.")
+    assert not gs.video_plan_reply("Upgrade your plan for more images.")
+
+
+class _CountingVideo:
+    def __init__(self, error: str) -> None:
+        self.error = error
+        self.calls = 0
+
+    def generate_video(self, request):
+        self.calls += 1
+        raise gs.GenerationError(self.error)
+
+
+def test_a_missing_plan_is_not_retried(ref: Path) -> None:
+    plan = _CountingVideo(gs.VIDEO_NEEDS_PLAN + " Screenshot: x.png")
+    with pytest.raises(gs.GenerationError, match="Google AI plan"):
+        gs.generate_video_with_retries(plan, gs.VideoRequest("Run.", image=ref), 3)
+    assert plan.calls == 1
+    flaky = _CountingVideo("Gemini did not return a video in time.")
+    with pytest.raises(gs.GenerationError):
+        gs.generate_video_with_retries(flaky, gs.VideoRequest("Run.", image=ref), 3)
+    assert flaky.calls == 3
+
+
+def test_video_model_setting_is_cleaned() -> None:
+    settings = GenerationSettings(video_model="  models/veo-3.1-generate-preview ")
+    assert settings.video_model == "veo-3.1-generate-preview"
+    with pytest.raises(ValidationError):
+        GenerationSettings(video_model="veo 3")

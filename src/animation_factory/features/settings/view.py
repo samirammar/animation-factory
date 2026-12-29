@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import flet as ft
+from pydantic import ValidationError
 
+from ...core import generation_service
 from ...core.config import APP_NAME, APP_VERSION
 from ...core.events import AppEvent
+from ...core.models import GenerationRoute, GenerationSettings, ImageProvider
 from ...ui.components.primitives import (
     card,
     divider,
@@ -18,7 +22,10 @@ from ...ui.components.primitives import (
     primary_button,
     secondary_button,
     section,
+    segmented_control,
+    segmented_value,
     set_form_error,
+    styled_dropdown,
     styled_text_field,
 )
 from ...ui.theme import COLORS
@@ -51,6 +58,236 @@ class SettingsView:
             keyboard_type=ft.KeyboardType.NUMBER,
         )
         self.form_error = form_error_text()
+        self._build_generation_controls(settings.generation)
+
+    # ------------------------------------------------------ image generation
+
+    def _build_generation_controls(self, gen: GenerationSettings) -> None:
+        self._route = gen.route
+        self._provider = gen.provider
+        self.route_control = segmented_control(
+            options=[(route.value, route.label) for route in GenerationRoute],
+            selected=gen.route.value,
+            on_change=self._on_route_change,
+            tooltip="Where key poses are generated",
+        )
+        # Browser route
+        self.browser_url_field = styled_text_field(
+            label="Gemini address",
+            value=gen.browser_url,
+            helper="The page Komaya opens in Chrome. Leave it unless Google moves Gemini.",
+            expand=True,
+        )
+        self.browser_status = ft.Text(size=12, color=COLORS.text_muted)
+        self.sign_in_button = secondary_button(
+            "Open browser to sign in",
+            icon=ft.Icons.LOGIN,
+            on_click=self._sign_in,
+        )
+        # API route
+        self.provider_control = segmented_control(
+            options=[(provider.value, provider.label) for provider in ImageProvider],
+            selected=gen.provider.value,
+            on_change=self._on_provider_change,
+        )
+        self.model_field = styled_text_field(
+            label="Image model",
+            value=gen.model,
+            hint_text=self._model_hint(gen.provider),
+            helper="Any model name the provider accepts. Load models lists the current ones.",
+            expand=True,
+        )
+        self.load_models_button = secondary_button(
+            "Load models",
+            icon=ft.Icons.REFRESH,
+            on_click=self._load_models,
+        )
+        self.model_picker = styled_dropdown(
+            label="Available image models",
+            options=[],
+            on_select=self._on_model_pick,
+            expand=True,
+        )
+        self.model_picker_row = ft.Row(controls=[self.model_picker], visible=False)
+        self.models_status = ft.Text(size=12, color=COLORS.text_muted, visible=False)
+        self.key_status = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        self.attempts_field = styled_text_field(
+            label=None,
+            value=str(gen.max_attempts),
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        self.browser_group = ft.Column(spacing=12, tight=True)
+        self.api_group = ft.Column(spacing=12, tight=True)
+        self._refresh_browser_status()
+        self._refresh_key_status()
+        self._sync_route_groups()
+
+    @staticmethod
+    def _model_hint(provider: ImageProvider) -> str:
+        return f"For example, {generation_service.MODEL_EXAMPLES[provider]}"
+
+    def _profile_dir(self) -> Path:
+        return generation_service.browser_profile_dir(
+            self.app.settings_store.settings.generation, self.app.settings_store.data_dir
+        )
+
+    def _refresh_browser_status(self) -> None:
+        if generation_service.playwright_available():
+            self.browser_status.value = (
+                f"Uses Gemini in Google Chrome with its own profile at {self._profile_dir()}. "
+                "Sign in once; your usual Chrome profile is not touched."
+            )
+            self.browser_status.color = COLORS.text_muted
+            self.sign_in_button.disabled = False
+        else:
+            self.browser_status.value = generation_service.BROWSER_NEEDS_PLAYWRIGHT
+            self.browser_status.color = COLORS.warning
+            self.sign_in_button.disabled = True
+
+    def _refresh_key_status(self) -> None:
+        names, found = generation_service.api_key_env(self._provider)
+        self.load_models_button.disabled = found is None
+        self.load_models_button.tooltip = None if found else "Set the API key first"
+        if found:
+            icon, color = ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success
+            text = f"API key found in {found}."
+        else:
+            icon, color = ft.Icons.WARNING_AMBER, COLORS.warning
+            text = (
+                f"No API key. Set {' or '.join(names)} in your environment and restart "
+                "the app. Keys are never saved in settings."
+            )
+        self.key_status.controls = [
+            ft.Icon(icon, size=16, color=color),
+            ft.Text(text, size=12, color=COLORS.text_muted, expand=True),
+        ]
+
+    def _sync_route_groups(self) -> None:
+        self.browser_group.visible = self._route is GenerationRoute.BROWSER
+        self.api_group.visible = self._route is GenerationRoute.API
+
+    @staticmethod
+    def _choice(event: ft.Event) -> str | None:
+        return segmented_value(event.control)
+
+    def _on_route_change(self, event: ft.Event[ft.SegmentedButton]) -> None:
+        value = self._choice(event)
+        if value:
+            self._route = GenerationRoute(value)
+            self._sync_route_groups()
+            self.app.page.update()
+
+    def _on_provider_change(self, event: ft.Event[ft.SegmentedButton]) -> None:
+        value = self._choice(event)
+        if not value:
+            return
+        self._provider = ImageProvider(value)
+        self.model_field.hint_text = self._model_hint(self._provider)
+        self.model_picker.options = []
+        self.model_picker_row.visible = False
+        self.models_status.visible = False
+        self._refresh_key_status()
+        self.app.page.update()
+
+    def _on_model_pick(self, event: ft.Event[ft.Dropdown]) -> None:
+        if event.control.value:
+            self.model_field.value = event.control.value
+            self.model_field.error = None
+            self.app.page.update()
+
+    async def _load_models(self) -> None:
+        probe = GenerationSettings(route=GenerationRoute.API, provider=self._provider)
+        self.load_models_button.disabled = True
+        self.models_status.value = f"Asking {self._provider.label} for its image models…"
+        self.models_status.color = COLORS.text_muted
+        self.models_status.visible = True
+        self.app.page.update()
+        try:
+            models = await asyncio.to_thread(generation_service.list_models, probe)
+        except generation_service.GenerationError as exc:
+            self.models_status.value = str(exc)
+            self.models_status.color = COLORS.error
+            self.model_picker_row.visible = False
+        else:
+            if models:
+                self.model_picker.options = [ft.DropdownOption(key=m, text=m) for m in models]
+                self.model_picker.value = (
+                    self.model_field.value if self.model_field.value in models else None
+                )
+                self.model_picker_row.visible = True
+                self.models_status.value = (
+                    f"{len(models)} image {'model' if len(models) == 1 else 'models'} available. "
+                    "Pick one or keep typing your own."
+                )
+            else:
+                self.model_picker_row.visible = False
+                self.models_status.value = (
+                    f"{self._provider.label} listed no image models for this key. "
+                    "You can still type a model name."
+                )
+            self.models_status.color = COLORS.text_muted
+        finally:
+            self._refresh_key_status()
+        self.app.page.update()
+
+    async def _sign_in(self) -> None:
+        settings = self.app.settings_store.settings.generation
+        url = (self.browser_url_field.value or "").strip() or settings.browser_url
+        browser = generation_service.BrowserGenerator(url, self._profile_dir())
+        self.sign_in_button.disabled = True
+        self.browser_status.value = "Chrome is open. Sign in to Gemini there, then close the window."
+        self.browser_status.color = COLORS.text_muted
+        self.app.page.update()
+        try:
+            await asyncio.to_thread(browser.sign_in)
+        except generation_service.GenerationError as exc:
+            self.browser_status.value = str(exc)
+            self.browser_status.color = COLORS.error
+        else:
+            self.browser_status.value = (
+                "Browser closed. The sign-in is kept in Komaya's Chrome profile."
+            )
+            self.browser_status.color = COLORS.success
+        finally:
+            self.sign_in_button.disabled = False
+        self.app.page.update()
+
+    def _generation_section(self) -> ft.Control:
+        self.browser_group.controls = [
+            self.browser_status,
+            ft.Row(
+                controls=[self.browser_url_field],
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+            ft.Row(controls=[self.sign_in_button]),
+        ]
+        self.api_group.controls = [
+            self._setting_row("Provider", "Which image API to call.", self.provider_control),
+            ft.Row(
+                controls=[self.model_field, self.load_models_button],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+            self.model_picker_row,
+            self.models_status,
+            self.key_status,
+        ]
+        return section(
+            "Image generation",
+            self._setting_row(
+                "Generate key poses with",
+                "Browser uses the Gemini website in Chrome. API calls an image model "
+                "you choose and is billed by the provider.",
+                self.route_control,
+            ),
+            self.browser_group,
+            self.api_group,
+            self._setting_row(
+                "Attempts per frame",
+                "How many times a failed or rejected frame is generated again, from 1 to 10.",
+                ft.Container(width=120, content=self.attempts_field),
+            ),
+        )
 
     def build(self) -> ft.Control:
         controls: list[ft.Control] = [
@@ -184,6 +421,8 @@ class SettingsView:
                     divider(),
                     history,
                     divider(),
+                    self._generation_section(),
+                    divider(),
                     footer,
                 ],
                 spacing=20,
@@ -268,13 +507,16 @@ class SettingsView:
             self.max_recent_field.error = "Enter a whole number between 1 and 50."
             problems.append("maximum recent projects must be between 1 and 50")
 
+        generation = self._validated_generation(problems)
+
         if problems:
             set_form_error(self.form_error, "Fix the highlighted fields before saving.")
             self.app.page.update()
             return
 
-        assert root_path is not None and max_recent is not None
+        assert root_path is not None and max_recent is not None and generation is not None
         settings = self.app.settings_store.settings
+        settings.generation = generation
         settings.default_projects_root = root_path.resolve()
         settings.restore_last_project = bool(self.restore_switch.value)
         settings.max_recent_projects = max_recent
@@ -284,6 +526,43 @@ class SettingsView:
         self.app.event_bus.emit(AppEvent.SETTINGS_CHANGED, settings)
         self.app.refresh()
         self.app.show_snack("Settings saved", kind="success")
+
+
+    def _validated_generation(self, problems: list[str]) -> GenerationSettings | None:
+        for field in (self.model_field, self.attempts_field, self.browser_url_field):
+            field.error = None
+        try:
+            attempts = int((self.attempts_field.value or "").strip())
+        except ValueError:
+            attempts = 0
+        if not 1 <= attempts <= 10:
+            self.attempts_field.error = "Enter a whole number between 1 and 10."
+            problems.append("attempts per frame must be between 1 and 10")
+            return None
+        model = (self.model_field.value or "").strip()
+        if self._route is GenerationRoute.API and not model:
+            self.model_field.error = "Type a model name or pick one from Load models."
+            problems.append("the API route needs a model")
+            return None
+        current = self.app.settings_store.settings.generation
+        try:
+            return GenerationSettings.model_validate(
+                {
+                    **current.model_dump(),
+                    "route": self._route,
+                    "provider": self._provider,
+                    "model": model,
+                    "browser_url": (self.browser_url_field.value or "").strip()
+                    or current.browser_url,
+                    "max_attempts": attempts,
+                }
+            )
+        except ValidationError as exc:
+            message = exc.errors()[0].get("msg", "Invalid value").removeprefix("Value error, ")
+            target = self.browser_url_field if "browser_url" in str(exc) else self.model_field
+            target.error = message[:1].upper() + message[1:] + "."
+            problems.append(message)
+            return None
 
 
 def build_settings_view(app: "FactoryApp") -> ft.Control:

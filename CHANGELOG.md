@@ -7,6 +7,15 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Image generation settings** (Settings, Image generation): generate key
+  poses through the Gemini website in Chrome (the default, with a dedicated
+  profile you sign in to once) or through an image API. The API route
+  supports Google Gemini and OpenAI (or any OpenAI-compatible endpoint via
+  `OPENAI_BASE_URL`) with any model name; Load models lists the provider's
+  current image models. API keys are read from `GEMINI_API_KEY` /
+  `GOOGLE_API_KEY` / `OPENAI_API_KEY` and never saved. Includes retries
+  (attempts per frame). The browser route needs the optional `playwright`
+  package.
 - **Renamed to Komaya** (コマ屋, "the frame shop"): new manga-page mark
   (app icon, web favicon, sidebar wordmark), a palette drawn from an
   animator's desk (sumi ink surfaces, washi text, blue-pencil actions,

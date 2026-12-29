@@ -46,3 +46,13 @@ def test_brand_assets_ship_with_the_package() -> None:
         assert (ASSETS_DIR / name).is_file(), name
     mark = Image.open(io.BytesIO(mark_bytes()))
     assert mark.size == (64, 64)
+
+
+def test_segmented_value_reads_lists_and_sets() -> None:
+    from types import SimpleNamespace
+
+    from animation_factory.ui.components.primitives import segmented_value
+
+    assert segmented_value(SimpleNamespace(selected=["api"])) == "api"
+    assert segmented_value(SimpleNamespace(selected={"browser"})) == "browser"
+    assert segmented_value(SimpleNamespace(selected=set()), "x") == "x"

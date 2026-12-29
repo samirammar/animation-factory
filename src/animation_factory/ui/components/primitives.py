@@ -500,6 +500,18 @@ def segmented_control(
     )
 
 
+def segmented_value(control: object, default: str | None = None) -> str | None:
+    """Current value of a single-choice ``segmented_control``.
+
+    Flet reports ``selected`` as a list when set from Python and as a set
+    after a click, so never index it.
+    """
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, (list, tuple, set, frozenset)):
+        return next(iter(selected), default) or default
+    return default
+
+
 def toggle_chip(
     label: str,
     *,

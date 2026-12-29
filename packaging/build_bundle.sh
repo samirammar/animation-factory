@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a self-contained Fedora Linux x86_64 desktop bundle for Animation Factory.
+# Build a self-contained Fedora Linux x86_64 desktop bundle for Komaya.
 #
 # The bundle contains a private CPython 3.12 runtime, a relocatable virtual
 # environment with locked runtime dependencies, the Flet desktop client, the

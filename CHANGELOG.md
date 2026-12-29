@@ -3,6 +3,106 @@
 All notable changes to Animation Factory are documented in this file.
 This project follows semantic versioning once public releases begin.
 
+## [Unreleased]
+
+### Added
+
+- **Image generation settings** (Settings, Image generation): generate key
+  poses through the Gemini website in Chrome (the default, with a dedicated
+  profile you sign in to once) or through an image API. The API route
+  supports Google Gemini and OpenAI (or any OpenAI-compatible endpoint via
+  `OPENAI_BASE_URL`) with any model name; Load models lists the provider's
+  current image models. API keys are read from `GEMINI_API_KEY` /
+  `GOOGLE_API_KEY` / `OPENAI_API_KEY` and never saved. Includes retries
+  (attempts per frame). Sign-in opens a normal Chrome window with that
+  profile.
+- **New clip screen** (sidebar, after Characters): pick a character, name
+  the clip, write one line per pose (with an optional stick-figure pose
+  guide), and press Generate frames. Frames appear as they arrive, flagged
+  ones are redrawn, and the finished clip opens in the Studio or Quality
+  Control. Runs keep going when you switch screens; Stop ends them and keeps
+  the frames made so far. Each clip is saved as a recipe in the project's
+  `recipes/` folder, so it can be loaded again or rebuilt with
+  `komaya build`.
+- **`komaya build`**: builds one clip from a JSON recipe. It generates the
+  missing frames, processes and checks them, redraws flagged or empty frames,
+  then exports a sprite sheet, Godot files and a preview video. It never
+  approves a clip. See `docs/recipes.md`.
+- **Screen color background mode**: keys out a green, magenta or blue
+  screen everywhere, including enclosed gaps, with soft edges and colour
+  spill removed. Recipes pick the screen colour automatically from the
+  reference images, so a green character is drawn on magenta.
+- **Match character size scaling**: evens out the character's size across
+  frames before the shared fit, for art from image models.
+- **Show the browser window** setting: run browser generation in a visible
+  Chrome window (default) or in the background.
+- **Renamed to Komaya** (コマ屋, "the frame shop"): new manga-page mark
+  (app icon, web favicon, sidebar wordmark), a palette drawn from an
+  animator's desk (sumi ink surfaces, washi text, blue-pencil actions,
+  red-pencil playhead) and warm checkerboards. See `docs/brand.md`.
+  Internal identifiers (package, settings folder, `animation-factory`
+  command) are unchanged; a `komaya` command is added.
+- **App-wide redesign** following `docs/design.md`:
+  - Sidebar shows the pipeline as a connected rail, with the open project
+    above it; a breadcrumb top bar carries Save.
+  - Dashboard tracks every animation through the pipeline (imported,
+    processed, quality approved, sheet built, in the Godot export), suggests
+    the next step, and opens an animation in the Studio with one click.
+  - Characters: reference art on a stage, readouts, and a filmstrip of real
+    frame thumbnails per animation (loaded off the UI thread and cached).
+    Pivot, direction and looping use segmented controls in the dialogs.
+  - Frame Editor: large preview of the selection on a stage with
+    previous/next controls, frame grid below, all edit tools in an
+    inspector.
+  - Quality Control: verdict panel with counts, issues grouped by severity
+    and check with plain measured-versus-limit wording, review and
+    thresholds in an inspector; thresholds dialog grouped into sections.
+  - Sprite Sheets: sheet preview on a stage with size readouts; layout,
+    spacing, margins and power-of-two in an inspector.
+  - Godot Export: planned output as a file tree, method and checks in an
+    inspector, recent exports list.
+  - Sentence-case labels and plain wording across views and dialogs;
+    dialogs get a bordered shape and a darker backdrop.
+- **Animation Studio redesign**: screening-room layout with a dark stage,
+  floating transport (single play/pause toggle, big timecode), and an
+  exposure-sheet timeline that shows the real playback order (ping-pong
+  return steps faded), per-step times, the loop point, an amber playhead,
+  and drag-to-scrub. Inspector rebuilt with FPS presets, segmented controls,
+  guide chips, and keycaps. New theme tokens for the stage, playhead, and
+  onion colours.
+- **Animation Studio review tools**: pixel-perfect scaling (default for frames
+  up to 256 px), onion skin (1–2 frames each side, tinted earlier/later),
+  ground line, cycle timing in the timeline header, and keyboard shortcuts
+  (Space/K, ←/→, Shift+←/→, Home/End, O, G, P).
+- **Export Video scale** option (1×–8×, nearest-neighbour), suggested from the
+  frame size so small sprites export at a reviewable size.
+
+### Fixed
+
+- The Quality Control verdict panel drew square, clipped corners (Flutter
+  cannot round borders whose sides differ).
+- Character and animation dialog fields only filled half the dialog width.
+- GIF export played at the wrong speed: every frame delay was truncated to
+  whole centiseconds (18 fps played at 20 fps, 24 fps at 25 fps). Delays now
+  follow the exact cumulative timeline.
+- GIF export quantized each frame to its own palette, so flat colours
+  flickered between frames. All frames now share one palette with no dither.
+- MP4 export silently cropped the last row/column of odd-sized frames; frames
+  are now padded to even dimensions.
+- MP4 export used MPEG-4 Part 2 (`mp4v`), which browsers and chat apps do not
+  play; H.264 is now used when available, with `mp4v` as the fallback.
+- Repeating a play-once ping-pong animation in a video showed the seam frame
+  twice in a row.
+- Studio previews of small sprites were blurred by fractional LANCZOS
+  upscaling.
+- Changing FPS or speed while playing at a low rate waited for the old frame
+  deadline (up to a second at 1 fps) before taking effect.
+- Late progress updates overwrote "Cancelling…" in the Export Video dialog.
+- Export Video failed silently when the save dialog could not open: the error
+  went to a snackbar hidden behind the modal. Picker errors now show inline.
+- Export Video now works in web/mobile clients (encodes first, then saves the
+  bytes as a download), where the picker cannot return a local path.
+
 ## [0.1.0] — 2026-12-28
 
 First production release. Completes Milestones 1–7 in `docs/plan.md` and

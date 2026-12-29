@@ -13,6 +13,7 @@ import io
 import math
 import threading
 from collections import Counter
+from collections.abc import Sequence
 
 import cv2
 import numpy as np
@@ -132,6 +133,102 @@ def remove_background_color(
     return Image.fromarray(out, mode="RGBA")
 
 
+SCREEN_COLORS: dict[str, str] = {
+    "#00FF00": "green",
+    "#FF00FF": "magenta",
+    "#0000FF": "blue",
+}
+
+
+def _screen_channels(color: str) -> tuple[list[int], list[int]]:
+    """Split a screen colour into its bright and dark RGB channels."""
+    rgb = parse_hex_color(color)
+    high = [i for i, value in enumerate(rgb) if value >= 128]
+    low = [i for i, value in enumerate(rgb) if value < 128]
+    if not high or not low:
+        raise BackgroundRemovalError(
+            "A screen color must be a strong color such as #00FF00, #FF00FF or #0000FF, "
+            "not white, black or grey."
+        )
+    return high, low
+
+
+def _screen_alpha(rgb: np.ndarray, color: str) -> tuple[np.ndarray, np.ndarray, list[int]]:
+    """Return (alpha 0..255, how strongly each pixel shows the screen colour, bright channels)."""
+    high, low = _screen_channels(color)
+    channels = rgb.astype(np.int16)
+    strength = channels[..., high].min(axis=2) - channels[..., low].max(axis=2)
+    # Fully opaque at strength <= 30, fully clear at >= 120.
+    alpha = (np.clip((120 - strength) / 90.0, 0.0, 1.0) * 255).astype(np.uint8)
+    return alpha, strength, high
+
+
+def remove_screen_color(
+    image: Image.Image,
+    color: str = "#00FF00",
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Image.Image:
+    """Key out a flat screen colour everywhere, including enclosed gaps.
+
+    A pixel's transparency comes from how strongly it shows the screen colour,
+    so anti-aliased edges get partial alpha. Colour spill on the remaining
+    pixels is pulled back, and specks smaller than 200 pixels are dropped.
+    """
+    _check_cancel(cancel_event)
+    rgba = np.asarray(_rgba_image(image), dtype=np.uint8)
+    if rgba.size == 0:
+        raise BackgroundRemovalError("Cannot remove the background of an empty image.")
+    alpha, strength, high = _screen_alpha(rgba[..., :3], color)
+    alpha = np.minimum(alpha, rgba[..., 3])
+    _check_cancel(cancel_event)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (alpha > 0).astype(np.uint8), connectivity=8
+    )
+    keep = np.zeros(count, dtype=bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 200
+    alpha[~keep[labels]] = 0
+    # Despill: solid pixels may keep a little of the screen colour, edges none.
+    allowance = np.where(alpha == 255, 12, 0)
+    reduce = np.clip(strength - allowance, 0, None)
+    out = rgba[..., :3].astype(np.int16)
+    for channel in high:
+        out[..., channel] -= reduce
+    out = np.dstack([out.clip(0, 255).astype(np.uint8), alpha])
+    out[alpha == 0, :3] = 0
+    return Image.fromarray(out, mode="RGBA")
+
+
+def screen_damage(images: Sequence[Image.Image], color: str) -> float:
+    """Share of character pixels a screen key in ``color`` would make see-through.
+
+    Reference images may be transparent or sit on a plain background; a plain
+    background is found from the border and left out of the count.
+    """
+    total = 0
+    damaged = 0
+    for image in images:
+        rgba = _rgba_image(image)
+        if rgba.getchannel("A").getextrema()[0] == 255:  # opaque: drop its backdrop
+            rgba = remove_background_color(rgba, sample_border_color(rgba), tolerance=12)
+        pixels = np.asarray(rgba, dtype=np.uint8)
+        solid = pixels[..., 3] > 127
+        if not solid.any():
+            continue
+        alpha, _, _ = _screen_alpha(pixels[..., :3][solid][None, ...], color)
+        total += int(solid.sum())
+        damaged += int((alpha < 250).sum())
+    return damaged / total if total else 0.0
+
+
+def choose_screen_color(images: Sequence[Image.Image]) -> str:
+    """Pick the screen colour that clashes least with the character's own colours."""
+    if not images:
+        return "#00FF00"
+    scores = {color: screen_damage(images, color) for color in SCREEN_COLORS}
+    return min(SCREEN_COLORS, key=lambda color: (round(scores[color], 3), list(SCREEN_COLORS).index(color)))
+
+
 def remove_background_rembg(
     image: Image.Image,
     *,
@@ -192,6 +289,8 @@ def apply_background_removal(
         return remove_background_color(
             image, color, tolerance=tolerance, cancel_event=cancel_event
         )
+    if mode == "screen":
+        return remove_screen_color(image, color, cancel_event=cancel_event)
     if mode == "rembg":
         return remove_background_rembg(image, cancel_event=cancel_event)
     raise BackgroundRemovalError(f"Unknown background removal mode: '{mode}'.")
@@ -203,5 +302,9 @@ __all__ = [
     "parse_hex_color",
     "remove_background_color",
     "remove_background_rembg",
+    "SCREEN_COLORS",
+    "choose_screen_color",
+    "remove_screen_color",
+    "screen_damage",
     "sample_border_color",
 ]

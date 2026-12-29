@@ -1,4 +1,4 @@
-"""Animation Factory."""
+"""Komaya (コマ屋): the frame shop for Godot animation assets."""
 
 from .core.constants import APP_NAME
 

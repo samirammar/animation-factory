@@ -3,24 +3,37 @@
 from __future__ import annotations
 
 import io
+import math
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-_CHECKER_LIGHT = (34, 46, 60, 255)
-_CHECKER_DARK = (24, 33, 44, 255)
+_CHECKER_LIGHT = (44, 39, 49, 255)
+_CHECKER_DARK = (31, 27, 35, 255)
 
 
-def render_thumbnail(image: Image.Image, *, size: int = 88, checkerboard: bool = True) -> bytes:
-    """Render ``image`` centered on a square checkerboard as PNG bytes."""
+def render_thumbnail(
+    image: Image.Image,
+    *,
+    size: int = 88,
+    checkerboard: bool = True,
+    transparent: bool = False,
+) -> bytes:
+    """Render ``image`` centered on a square checkerboard as PNG bytes.
+
+    ``transparent=True`` (without a checkerboard) keeps the square clear so the
+    art sits directly on whatever surface shows it, such as a dark stage.
+    """
     rgba = image.convert("RGBA")
     if rgba.width < 1 or rgba.height < 1:
         return b""
     thumb = rgba.copy()
     thumb.thumbnail((size, size), Image.Resampling.LANCZOS)
 
-    canvas = Image.new("RGBA", (size, size), _CHECKER_DARK)
+    fill = (0, 0, 0, 0) if transparent and not checkerboard else _CHECKER_DARK
+    canvas = Image.new("RGBA", (size, size), fill)
     if checkerboard:
         draw = ImageDraw.Draw(canvas)
         cell = max(4, size // 11)
@@ -87,7 +100,7 @@ def _studio_background_template(
         try:
             fill = _hex_to_rgba(background_color)
         except (ValueError, IndexError):
-            fill = _hex_to_rgba("#1B2430")
+            fill = _hex_to_rgba("#221E26")
         draw.rectangle([0, 0, width - 1, height - 1], fill=fill)
     else:
         cell = max(8, min(width, height) // 22)
@@ -100,28 +113,93 @@ def _studio_background_template(
     return canvas
 
 
+STUDIO_MARGIN = 16
+ONION_PREVIOUS_TINT = (255, 92, 92)
+ONION_NEXT_TINT = (72, 214, 140)
+_GROUND_LINE_COLOR = (251, 191, 36, 200)
+
+
+def studio_scale(
+    source_size: tuple[int, int],
+    *,
+    width: int,
+    height: int,
+    zoom: float = 1.0,
+    pixel_perfect: bool = False,
+) -> float:
+    """Scale that maps a frame of ``source_size`` into the Studio panel.
+
+    ``pixel_perfect`` snaps enlargements to whole numbers so every source pixel
+    becomes an identical square block; fractional scales (for example 3.34×)
+    make some pixel columns wider than others and blur sprite outlines.
+    """
+    src_w, src_h = max(1, source_size[0]), max(1, source_size[1])
+    fit = min(
+        (width - STUDIO_MARGIN * 2) / src_w, (height - STUDIO_MARGIN * 2) / src_h
+    )
+    scale = fit * max(0.05, zoom)
+    if pixel_perfect and scale >= 1.0:
+        scale = float(max(1, math.floor(scale + 1e-9)))
+    return scale
+
+
+def _onion_ghost(
+    image: Image.Image, tint: tuple[int, int, int], opacity: float
+) -> Image.Image:
+    """Tinted, translucent copy of ``image`` for onion skinning."""
+    rgba = image.convert("RGBA")
+    red, green, blue, alpha = rgba.split()
+    gray = Image.merge("RGB", (red, green, blue)).convert("L")
+    # Keep shading so limbs stay readable, but push the hue toward the tint.
+    ghost = Image.merge(
+        "RGB",
+        tuple(
+            gray.point(lambda value, c=channel: round(value * 0.35 + c * 0.65))
+            for channel in tint
+        ),
+    ).convert("RGBA")
+    ghost.putalpha(alpha.point(lambda value: round(value * opacity)))
+    return ghost
+
+
 def render_studio_frame(
     image: Image.Image,
     *,
     width: int = 760,
     height: int = 460,
     background: str = "checker",
-    background_color: str = "#1B2430",
+    background_color: str = "#221E26",
     zoom: float = 1.0,
     grid: bool = False,
+    pixel_perfect: bool = False,
+    onion: Sequence[tuple[Image.Image, tuple[int, int, int], float]] = (),
+    ground_y: int | None = None,
+    stage: bool = False,
 ) -> bytes:
-    """Render a Studio preview frame on a checkerboard or solid background."""
-    rgba = image.convert("RGBA")
-    canvas = _studio_background_template(
-        width, height, background, background_color
-    ).copy()
+    """Render a Studio preview frame on a checkerboard or solid background.
 
-    margin = 16
-    fit = min((width - margin * 2) / rgba.width, (height - margin * 2) / rgba.height)
-    scale = fit * max(0.05, zoom)
+    ``onion`` lists ``(image, tint, opacity)`` ghosts drawn beneath the frame
+    (neighbouring frames for onion skinning). ``ground_y`` is a source-pixel
+    row drawn as a ground guide, so foot sliding and bobbing are easy to spot.
+
+    ``stage`` draws the checkerboard/solid backdrop only inside the frame's
+    real bounds and leaves the rest transparent, so the frame reads as a lit
+    card on the Studio's stage and its exact canvas edges are visible.
+    """
+    rgba = image.convert("RGBA")
+    template = _studio_background_template(width, height, background, background_color)
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0)) if stage else template.copy()
+
+    scale = studio_scale(
+        rgba.size, width=width, height=height, zoom=zoom, pixel_perfect=pixel_perfect
+    )
     scaled_w = max(1, round(rgba.width * scale))
     scaled_h = max(1, round(rgba.height * scale))
-    scaled = rgba.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    resample = (
+        Image.Resampling.NEAREST
+        if pixel_perfect and scale >= 1.0
+        else Image.Resampling.LANCZOS
+    )
     left = (width - scaled_w) // 2
     top = (height - scaled_h) // 2
 
@@ -129,38 +207,83 @@ def render_studio_frame(
     dest_top = max(0, top)
     right = min(width, left + scaled_w)
     bottom = min(height, top + scaled_h)
-    if right > dest_left and bottom > dest_top:
-        cropped = scaled.crop(
-            (
-                dest_left - left,
-                dest_top - top,
-                right - left,
-                bottom - top,
-            )
-        )
-        canvas.alpha_composite(cropped, dest=(dest_left, dest_top))
+    visible = right > dest_left and bottom > dest_top
+    crop_box = (dest_left - left, dest_top - top, right - left, bottom - top)
+    if stage and visible:
+        frame_box = (dest_left, dest_top, right, bottom)
+        canvas.paste(template.crop(frame_box), frame_box[:2])
+
+    def composite(layer: Image.Image) -> None:
+        if not visible:
+            return
+        if layer.size != rgba.size:
+            return  # mismatched neighbour; never misalign the ghost
+        scaled = layer.resize((scaled_w, scaled_h), resample)
+        canvas.alpha_composite(scaled.crop(crop_box), dest=(dest_left, dest_top))
+
+    for ghost_image, tint, opacity in onion:
+        composite(_onion_ghost(ghost_image, tint, opacity))
+    composite(rgba)
 
     guide_draw = ImageDraw.Draw(canvas)
-    # Frame bounds marker at 1× fit (visible even when zoomed beyond the panel).
-    guide_draw.rectangle(
-        [dest_left, dest_top, right - 1, bottom - 1],
-        outline=_hex_to_rgba("#4C8DFF", 90),
-        width=1,
-    )
+    if not stage:
+        # Frame bounds marker (stage mode shows bounds through the backdrop).
+        guide_draw.rectangle(
+            [dest_left, dest_top, right - 1, bottom - 1],
+            outline=_hex_to_rgba("#4C8DFF", 90),
+            width=1,
+        )
+    if ground_y is not None:
+        line_y = top + round(ground_y * scale)
+        if 0 <= line_y < height:
+            guide_draw.line(
+                [(dest_left, line_y), (right - 1, line_y)],
+                fill=_GROUND_LINE_COLOR,
+                width=1,
+            )
     if grid:
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         overlay_draw = ImageDraw.Draw(overlay)
         line_color = _hex_to_rgba("#E7EDF5", 46)
-        step = 32
-        for x in range(0, width + step, step):
-            overlay_draw.line([(x, 0), (x, height - 1)], fill=line_color, width=1)
-        for y in range(0, height + step, step):
-            overlay_draw.line([(0, y), (width - 1, y)], fill=line_color, width=1)
+        if pixel_perfect and scale >= 4:
+            # Pixel grid aligned to source pixels when they are large enough.
+            step_x = step_y = scale
+            origin_x, origin_y = left % scale, top % scale
+        else:
+            step_x = step_y = 32
+            origin_x = origin_y = 0
+        x = origin_x
+        while x <= width:
+            overlay_draw.line([(round(x), 0), (round(x), height - 1)], fill=line_color)
+            x += step_x
+        y = origin_y
+        while y <= height:
+            overlay_draw.line([(0, round(y)), (width - 1, round(y))], fill=line_color)
+            y += step_y
+        if stage and visible:
+            mask = Image.new("L", (width, height), 0)
+            ImageDraw.Draw(mask).rectangle([dest_left, dest_top, right - 1, bottom - 1], fill=255)
+            clipped = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            clipped.paste(overlay, (0, 0), mask)
+            overlay = clipped
         canvas.alpha_composite(overlay)
 
     buffer = io.BytesIO()
-    canvas.save(buffer, format="PNG")
+    # Fast PNG compression: these bytes go straight to the preview widget at
+    # playback rate, so encoding speed matters more than size.
+    canvas.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue()
+
+
+def ground_row(images: Sequence[Image.Image], *, alpha_threshold: int = 16) -> int | None:
+    """Lowest opaque row (exclusive) across ``images``: the contact line."""
+    lowest: int | None = None
+    for image in images:
+        alpha = image.convert("RGBA").getchannel("A")
+        box = alpha.point(lambda value: 255 if value > alpha_threshold else 0).getbbox()
+        if box is not None and (lowest is None or box[3] > lowest):
+            lowest = box[3]
+    return lowest
 
 
 def render_guided_preview(

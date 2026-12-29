@@ -64,8 +64,8 @@ class BatchProcessDialog:
         self._build_controls(project, character)
         self.dialog = dialog_shell(
             icon=ft.Icons.TUNE,
-            title="Batch Process",
-            subtitle=f"{character.name} · {len(self._animations)} animations with extracted frames",
+            title="Batch process",
+            subtitle=f"{character.name}, {len(self._animations)} animations with extracted frames",
             width=760,
             scrollable=False,
             content=self._build_content(),
@@ -88,21 +88,25 @@ class BatchProcessDialog:
             bg_text = "background kept"
         elif background.mode is BackgroundRemovalMode.COLOR:
             bg_text = f"color {background.color} (tol {background.tolerance})"
+        elif background.mode is BackgroundRemovalMode.SCREEN:
+            bg_text = f"screen {background.color}"
         else:
             bg_text = "AI rembg"
         normalization = animation.processing.normalization
-        scale_text = (
-            "fit" if normalization.scale_mode is ScaleMode.FIT else "canvas only"
-        )
-        if normalization.allow_upscale and normalization.scale_mode is ScaleMode.FIT:
+        scale_text = {
+            ScaleMode.FIT: "fit",
+            ScaleMode.MATCH: "match size, fit",
+            ScaleMode.NONE: "canvas only",
+        }[normalization.scale_mode]
+        if normalization.allow_upscale and normalization.scale_mode is not ScaleMode.NONE:
             scale_text += " + upscale"
         alignment = animation.processing.alignment
         pivot_text = alignment.pivot.mode.label.lower()
         if alignment.foot_contact:
             pivot_text += " + foot-contact"
         return (
-            f"{len(animation.frames)} frame{'s' if len(animation.frames) != 1 else ''} · "
-            f"{bg_text} · {normalization.width}×{normalization.height} {scale_text} · "
+            f"{len(animation.frames)} frame{'s' if len(animation.frames) != 1 else ''}, "
+            f"{bg_text}, {normalization.width}×{normalization.height} {scale_text}, "
             f"pivot {pivot_text}"
         )
 
@@ -169,7 +173,7 @@ class BatchProcessDialog:
         self._rows = rows
 
         self.select_all_button = compact_text_button(
-            "Select All", on_click=self._on_select_all
+            "Select all", on_click=self._on_select_all
         )
         self.clear_button = compact_text_button(
             "Clear", on_click=self._on_clear_selection, color=COLORS.text_muted
@@ -204,7 +208,7 @@ class BatchProcessDialog:
             "Close", icon=ft.Icons.CLOSE, on_click=self._on_close_clicked
         )
         self.process_button = primary_button(
-            "Process Selected",
+            "Process selected",
             icon=ft.Icons.PLAY_ARROW,
             on_click=self._on_process,
         )
@@ -422,7 +426,7 @@ class BatchProcessDialog:
                 f"{'s' if result.total != 1 else ''}."
             )
         for failure in result.failures:
-            lines.append(f"Failed — {failure.animation_name}: {failure.error}")
+            lines.append(f"{failure.animation_name} failed: {failure.error}")
         if result.cancelled:
             processed = result.succeeded_count + result.failed_count
             lines.append(

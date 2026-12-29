@@ -29,7 +29,7 @@ from animation_factory.core.project_manager import (
 )
 from animation_factory.core.video_export_service import VideoExportOptions
 from animation_factory.processing.errors import ProcessingCancelled, VideoExportError
-from animation_factory.processing.video import encode_video
+from animation_factory.processing.video import CHECKER_DARK, CHECKER_LIGHT, encode_video
 
 _COLORS = ((220, 40, 40, 255), (40, 200, 40, 255), (40, 80, 220, 255))
 
@@ -102,8 +102,8 @@ def test_encode_mp4_and_gif_preserve_order_and_background(tmp_path: Path) -> Non
             # 48×48 uses an 8 px checker cell: (0,0) light, (8,0) dark.
             corner = rgb.getpixel((0, 0))
             neighbour = rgb.getpixel((8, 0))
-            assert _close_rgb(corner, (34, 46, 60), 6)
-            assert _close_rgb(neighbour, (24, 33, 44), 6)
+            assert _close_rgb(corner, CHECKER_LIGHT[:3], 6)
+            assert _close_rgb(neighbour, CHECKER_DARK[:3], 6)
 
 
 def test_encode_video_reports_progress_and_honours_cancellation() -> None:

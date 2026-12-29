@@ -24,13 +24,13 @@ ProgressCallback = Callable[[float], None]
 class NormalizationSpec:
     width: int
     height: int
-    scale_mode: str = "fit"  # "fit" | "none"
+    scale_mode: str = "fit"  # "fit" | "match" | "none"
     allow_upscale: bool = False
 
     def validate(self) -> None:
         if self.width < 1 or self.height < 1:
             raise NormalizationError("Canvas width and height must be positive.")
-        if self.scale_mode not in ("fit", "none"):
+        if self.scale_mode not in ("fit", "match", "none"):
             raise NormalizationError(f"Unknown scale mode: '{self.scale_mode}'.")
 
 
@@ -82,6 +82,38 @@ def _composite_clipped(
         )
     )
     canvas.alpha_composite(cropped, dest=(destination_left, destination_top))
+
+
+def match_character_size(
+    frames: Sequence[Image.Image], spec: NormalizationSpec
+) -> list[Image.Image]:
+    """In "match" mode, resize frames so the character covers the same area in each.
+
+    Image models draw a character at a slightly different size every time.
+    Visible area changes little between poses (unlike height, which drops in
+    a crouch), so each frame is scaled to the median area. Other modes return
+    the frames unchanged.
+    """
+    spec.validate()
+    if spec.scale_mode != "match":
+        return list(frames)
+    areas = []
+    for image in frames:
+        rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+        areas.append(sum(rgba.getchannel("A").point(lambda a: 1 if a > 127 else 0).histogram()[1:]))
+    present = sorted(a for a in areas if a > 0)
+    if not present:
+        return list(frames)
+    target = present[len(present) // 2]
+    out: list[Image.Image] = []
+    for image, area in zip(frames, areas):
+        factor = (target / area) ** 0.5 if area else 1.0
+        if area == 0 or abs(factor - 1.0) < 0.01:
+            out.append(image)
+            continue
+        size = (max(1, round(image.width * factor)), max(1, round(image.height * factor)))
+        out.append(image.convert("RGBA").resize(size, Image.Resampling.BICUBIC))
+    return out
 
 
 def compute_shared_scale(
@@ -171,6 +203,7 @@ def normalize_frames(
     spec.validate()
     total = len(frames)
     _check_cancel(cancel_event)
+    frames = match_character_size(frames, spec)
     scale = compute_shared_scale(frames, spec)
     normalized: list[Image.Image] = []
     for index, frame in enumerate(frames):
@@ -184,6 +217,7 @@ __all__ = [
     "NormalizationSpec",
     "NormalizedBatch",
     "compute_shared_scale",
+    "match_character_size",
     "normalize_frame",
     "normalize_frames",
 ]

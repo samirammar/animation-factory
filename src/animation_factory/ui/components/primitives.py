@@ -17,7 +17,7 @@ def page_header(
 ) -> ft.Row:
     heading = ft.Column(
         controls=[
-            ft.Text(title, size=26, weight=ft.FontWeight.BOLD, color=COLORS.text),
+            ft.Text(title, size=28, weight=ft.FontWeight.W_600, color=COLORS.text),
             *(
                 [ft.Text(subtitle, size=13, color=COLORS.text_muted, max_lines=2)]
                 if subtitle
@@ -54,9 +54,83 @@ def card(
         padding=padding,
         bgcolor=bgcolor,
         border=ft.Border.all(1, COLORS.border),
-        border_radius=12,
+        border_radius=14,
         expand=expand,
         width=width,
+    )
+
+
+def stage(
+    content: ft.Control,
+    *,
+    height: int | None = None,
+    width: int | None = None,
+    expand: bool | int = False,
+    padding: int | ft.Padding = 0,
+    radius: int = 14,
+) -> ft.Container:
+    """Dark, softly lit surface for artwork (the screening-room stage).
+
+    Every place that shows frames or sprites puts them on a stage so the art
+    is the brightest thing on screen. Pair with ``render_studio_frame(...,
+    stage=True)`` or transparent PNGs so the light shows around the frame.
+    """
+    return ft.Container(
+        content=content,
+        height=height,
+        width=width,
+        expand=expand,
+        padding=padding,
+        alignment=ft.Alignment.CENTER,
+        gradient=ft.RadialGradient(
+            center=ft.Alignment(0, 0.55),
+            radius=0.95,
+            colors=[COLORS.stage_glow, COLORS.stage],
+        ),
+        border=ft.Border.all(1, COLORS.border),
+        border_radius=radius,
+    )
+
+
+def inspector(
+    *controls: ft.Control,
+    width: int = 318,
+    spacing: int = 14,
+) -> ft.Container:
+    """Right-hand settings rail: one surface, sections separated by space."""
+    return ft.Container(
+        width=width,
+        bgcolor=COLORS.surface,
+        border=ft.Border.all(1, COLORS.border),
+        border_radius=14,
+        padding=18,
+        content=ft.Column(controls=list(controls), spacing=spacing, tight=True),
+    )
+
+
+def section(title: str, *controls: ft.Control, note: str | None = None) -> ft.Column:
+    """Titled group inside an inspector or card (sentence-case title)."""
+    items: list[ft.Control] = [
+        ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
+    ]
+    items.extend(controls)
+    if note:
+        items.append(ft.Text(note, size=11, color=COLORS.text_dim))
+    return ft.Column(controls=items, spacing=8, tight=True)
+
+
+def big_number(value: int | str, unit: str = "", *, size: int = 30) -> ft.Row:
+    """Large light numeral with a small unit, the app's readout style."""
+    controls: list[ft.Control] = [
+        ft.Text(str(value), size=size, weight=ft.FontWeight.W_300, color=COLORS.text)
+    ]
+    if unit:
+        controls.append(ft.Text(unit, size=13, color=COLORS.text_muted))
+    return ft.Row(
+        controls=controls,
+        spacing=6,
+        tight=True,
+        vertical_alignment=ft.CrossAxisAlignment.END,
     )
 
 
@@ -128,23 +202,23 @@ def stat_card(
     hint: str = "",
 ) -> ft.Container:
     texts: list[ft.Control] = [
-        ft.Text(str(value), size=26, weight=ft.FontWeight.BOLD, color=COLORS.text),
-        ft.Text(label, size=12, color=COLORS.text_muted, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+        ft.Row(
+            controls=[
+                ft.Icon(icon, size=15, color=accent),
+                ft.Text(label, size=12, color=COLORS.text_muted, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+            ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        ft.Text(str(value), size=34, weight=ft.FontWeight.W_300, color=COLORS.text),
     ]
     if hint:
         texts.append(
             ft.Text(hint, size=11, color=COLORS.text_dim, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
         )
     return card(
-        ft.Row(
-            controls=[
-                icon_chip(icon, color=accent, bgcolor=soft, size=40),
-                ft.Column(controls=texts, spacing=2, tight=True, expand=True),
-            ],
-            spacing=12,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        padding=16,
+        ft.Column(controls=texts, spacing=2, tight=True),
+        padding=ft.Padding.only(left=18, right=18, top=14, bottom=14),
         expand=True,
     )
 
@@ -154,7 +228,7 @@ def info_pair(label: str, value: str) -> ft.Container:
         width=170,
         content=ft.Column(
             controls=[
-                ft.Text(label.upper(), size=10, weight=ft.FontWeight.W_600, color=COLORS.text_dim),
+                ft.Text(label, size=11, color=COLORS.text_dim),
                 ft.Text(value, size=13, color=COLORS.text, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
             ],
             spacing=2,
@@ -385,6 +459,97 @@ def icon_button(
         on_click=on_click,
         disabled=disabled,
         style=ft.ButtonStyle(shape=_button_shape()),
+    )
+
+
+def segmented_control(
+    *,
+    options: Sequence[tuple[str, str]],
+    selected: str,
+    on_change: object | None = None,
+    tooltip: str | None = None,
+    expand: bool = False,
+) -> ft.SegmentedButton:
+    """Single-choice segmented control (``options`` are ``(value, label)``)."""
+    return ft.SegmentedButton(
+        segments=[
+            ft.Segment(value=value, label=ft.Text(label, size=12))
+            for value, label in options
+        ],
+        selected=[selected],
+        allow_empty_selection=False,
+        allow_multiple_selection=False,
+        show_selected_icon=False,
+        on_change=on_change,
+        tooltip=tooltip,
+        expand=expand,
+        style=ft.ButtonStyle(
+            bgcolor={
+                ft.ControlState.SELECTED: COLORS.accent_soft,
+                ft.ControlState.DEFAULT: COLORS.surface_alt,
+            },
+            color={
+                ft.ControlState.SELECTED: COLORS.text,
+                ft.ControlState.DEFAULT: COLORS.text_muted,
+            },
+            side=ft.BorderSide(1, COLORS.border_strong),
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=0),
+            visual_density=ft.VisualDensity.COMPACT,
+        ),
+    )
+
+
+def segmented_value(control: object, default: str | None = None) -> str | None:
+    """Current value of a single-choice ``segmented_control``.
+
+    Flet reports ``selected`` as a list when set from Python and as a set
+    after a click, so never index it.
+    """
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, (list, tuple, set, frozenset)):
+        return next(iter(selected), default) or default
+    return default
+
+
+def toggle_chip(
+    label: str,
+    *,
+    selected: bool,
+    on_select: object | None = None,
+    icon: ft.IconData | None = None,
+    tooltip: str | None = None,
+) -> ft.Chip:
+    """On/off chip for view toggles (guides, overlays)."""
+    return ft.Chip(
+        label=ft.Text(label, size=12),
+        leading=ft.Icon(icon, size=15) if icon is not None else None,
+        selected=selected,
+        show_checkmark=False,
+        on_select=on_select,
+        tooltip=tooltip,
+        bgcolor=COLORS.surface_alt,
+        selected_color=COLORS.accent_soft,
+        border_side=ft.BorderSide(1, COLORS.border_strong),
+        shape=_button_shape(),
+        label_text_style=ft.TextStyle(size=12, color=COLORS.text),
+        visual_density=ft.VisualDensity.COMPACT,
+    )
+
+
+def keycap(key: str) -> ft.Container:
+    """A keyboard key drawn as a small cap, for shortcut legends."""
+    return ft.Container(
+        content=ft.Text(key, size=11, weight=ft.FontWeight.W_600, color=COLORS.text),
+        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+        border=ft.Border.only(
+            left=ft.BorderSide(1, COLORS.border_strong),
+            top=ft.BorderSide(1, COLORS.border_strong),
+            right=ft.BorderSide(1, COLORS.border_strong),
+            bottom=ft.BorderSide(2, COLORS.border_strong),
+        ),
+        border_radius=5,
+        bgcolor=COLORS.surface_alt,
     )
 
 

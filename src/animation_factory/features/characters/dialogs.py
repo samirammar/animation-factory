@@ -22,6 +22,8 @@ from ...ui.components.primitives import (
     form_error_text,
     ghost_button,
     primary_button,
+    section,
+    segmented_control,
     set_form_error,
     styled_dropdown,
     styled_text_field,
@@ -32,12 +34,25 @@ if TYPE_CHECKING:
     from ...ui.app import FactoryApp
 
 
-def _pivot_options() -> list[ft.DropdownOption]:
-    return [ft.DropdownOption(key=mode.value, text=mode.label) for mode in PivotMode]
+_PIVOT_SHORT_LABELS: dict[PivotMode, str] = {PivotMode.CUSTOM: "Custom"}
+_LOOP = "loop"
+_ONCE = "once"
 
 
-def _direction_options() -> list[ft.DropdownOption]:
-    return [ft.DropdownOption(key=direction.value, text=direction.label) for direction in PlaybackDirection]
+def _pivot_options() -> list[tuple[str, str]]:
+    return [(mode.value, _PIVOT_SHORT_LABELS.get(mode, mode.label)) for mode in PivotMode]
+
+
+def _direction_options() -> list[tuple[str, str]]:
+    return [(direction.value, direction.label) for direction in PlaybackDirection]
+
+
+def _selected(control: ft.SegmentedButton, default: str) -> str:
+    """Current value of a single-choice segmented control."""
+    selected = control.selected
+    if isinstance(selected, (list, tuple, set)):
+        return next(iter(selected), default) or default
+    return default
 
 
 class CharacterDialog:
@@ -56,7 +71,7 @@ class CharacterDialog:
         self.name_field = styled_text_field(
             label="Character name",
             value=character.name if character is not None else "",
-            hint_text="e.g. Desert Guardian",
+            hint_text="For example, Desert Guardian",
             autofocus=True,
             on_submit=self._submit,
         )
@@ -71,7 +86,7 @@ class CharacterDialog:
         self.art_style_field = styled_text_field(
             label="Art style (optional)",
             value=character.art_style if character is not None else "",
-            hint_text="e.g. pixel art, hand-painted, cel shaded",
+            hint_text="For example, pixel art, hand-painted, or cel shaded",
         )
         self.frame_width_field = styled_text_field(
             label="Frame width (px)",
@@ -95,21 +110,22 @@ class CharacterDialog:
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
         )
-        self.pivot_mode_dropdown = styled_dropdown(
-            label="Pivot mode",
-            value=pivot.mode.value,
+        self.pivot_mode_control = segmented_control(
             options=_pivot_options(),
-            on_select=self._on_pivot_select,
+            selected=pivot.mode.value,
+            on_change=self._on_pivot_select,
+            tooltip="Where the character's anchor point sits in each frame",
+            expand=True,
         )
         self.pivot_x_field = styled_text_field(
-            label="Pivot X (0–1)",
+            label="Pivot x (0–1)",
             value="" if pivot.x is None else f"{pivot.x:g}",
             hint_text="0.5",
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
         )
         self.pivot_y_field = styled_text_field(
-            label="Pivot Y (0–1)",
+            label="Pivot y (0–1)",
             value="" if pivot.y is None else f"{pivot.y:g}",
             hint_text="1.0",
             keyboard_type=ft.KeyboardType.NUMBER,
@@ -119,8 +135,8 @@ class CharacterDialog:
             controls=[
                 ft.Row(controls=[self.pivot_x_field, self.pivot_y_field], spacing=10),
                 ft.Text(
-                    "Custom coordinates are normalized 0–1: (0, 0) is the top-left corner "
-                    "and (1, 1) the bottom-right corner of the frame canvas.",
+                    "Use values from 0 to 1. (0, 0) is the top-left corner of the frame "
+                    "and (1, 1) the bottom-right corner.",
                     size=11,
                     color=COLORS.text_dim,
                 ),
@@ -133,8 +149,8 @@ class CharacterDialog:
 
         self.dialog = dialog_shell(
             icon=ft.Icons.PERSON_OUTLINE,
-            title="Edit Character" if editing else "New Character",
-            subtitle="Character workspaces hold reference art, pivot defaults, and animations.",
+            title="Edit character" if editing else "New character",
+            subtitle="A character holds its reference art, frame size, pivot, and animations.",
             width=600,
             content=ft.Column(
                 controls=[
@@ -146,22 +162,23 @@ class CharacterDialog:
                         spacing=10,
                     ),
                     ft.Text(
-                        f"Leave both frame dimensions blank to use the project default "
-                        f"({project.frame_width} × {project.frame_height} px).",
+                        f"Leave both blank to use the project default "
+                        f"({project.frame_width}×{project.frame_height} px).",
                         size=11,
                         color=COLORS.text_dim,
                     ),
-                    self.pivot_mode_dropdown,
+                    section("Pivot", ft.Row(controls=[self.pivot_mode_control])),
                     self.custom_pivot_section,
                     self.error_text,
                 ],
                 spacing=12,
                 tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
             actions=[
                 ghost_button("Cancel", on_click=self._cancel),
                 primary_button(
-                    "Save Changes" if editing else "Create Character",
+                    "Save changes" if editing else "Create character",
                     icon=ft.Icons.EDIT_OUTLINED if editing else ft.Icons.ADD,
                     on_click=self._submit,
                 ),
@@ -174,9 +191,10 @@ class CharacterDialog:
     def _cancel(self) -> None:
         self.app.page.pop_dialog()
 
-    def _on_pivot_select(self, event: ft.Event[ft.Dropdown]) -> None:
+    def _on_pivot_select(self, _event: object = None) -> None:
         self.custom_pivot_section.visible = (
-            event.control.value == PivotMode.CUSTOM.value
+            _selected(self.pivot_mode_control, PivotMode.BOTTOM_CENTER.value)
+            == PivotMode.CUSTOM.value
         )
         self.app.page.update()
 
@@ -258,13 +276,15 @@ class CharacterDialog:
             return
 
         try:
-            mode = PivotMode(self.pivot_mode_dropdown.value or PivotMode.BOTTOM_CENTER.value)
+            mode = PivotMode(
+                _selected(self.pivot_mode_control, PivotMode.BOTTOM_CENTER.value)
+            )
             if mode is PivotMode.CUSTOM:
                 pivot_x: float | None = self._parse_custom_coordinate(
-                    self.pivot_x_field, "Pivot X"
+                    self.pivot_x_field, "Pivot x"
                 )
                 pivot_y: float | None = self._parse_custom_coordinate(
-                    self.pivot_y_field, "Pivot Y"
+                    self.pivot_y_field, "Pivot y"
                 )
             else:
                 pivot_x = pivot_y = None
@@ -333,7 +353,7 @@ class AnimationDialog:
         editing = animation is not None
 
         self.preset_dropdown = styled_dropdown(
-            label="Preset",
+            label="Start from a preset",
             value="__custom__",
             options=[
                 ft.DropdownOption(key="__custom__", text="Custom name"),
@@ -349,73 +369,57 @@ class AnimationDialog:
         self.name_field = styled_text_field(
             label="Animation name",
             value=animation.name if animation is not None else "",
-            hint_text="e.g. Idle",
+            hint_text="For example, Idle",
             autofocus=not editing,
             on_submit=self._submit,
         )
         default_fps = animation.fps if animation is not None else project.default_fps
         self.fps_field = styled_text_field(
-            label="Frames per second (FPS)",
+            label="Frames per second",
             value=str(default_fps),
             keyboard_type=ft.KeyboardType.NUMBER,
-            helper=f"Allowed range: {MIN_FPS}–{MAX_FPS} FPS.",
+            helper=f"From {MIN_FPS} to {MAX_FPS} fps.",
         )
-        self.direction_dropdown = styled_dropdown(
-            label="Playback direction",
-            value=(
+        self.direction_control = segmented_control(
+            options=_direction_options(),
+            selected=(
                 animation.playback_direction.value
                 if animation is not None
                 else PlaybackDirection.FORWARD.value
             ),
-            options=_direction_options(),
+            tooltip="Order the frames play in",
+            expand=True,
         )
-        self.loop_switch = ft.Switch(
-            value=animation.loop if animation is not None else True,
-            active_color=COLORS.accent,
+        loops = animation.loop if animation is not None else True
+        self.loop_control = segmented_control(
+            options=[(_LOOP, "Loop"), (_ONCE, "Play once")],
+            selected=_LOOP if loops else _ONCE,
+            tooltip="Repeat continuously or stop on the last frame",
+            expand=True,
         )
         self.error_text = form_error_text()
 
-        loop_row = ft.Row(
-            controls=[
-                ft.Column(
-                    controls=[
-                        ft.Text("Loop animation", size=13, color=COLORS.text),
-                        ft.Text(
-                            "Repeat continuously instead of playing once.",
-                            size=12,
-                            color=COLORS.text_muted,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
-                    expand=True,
-                ),
-                self.loop_switch,
-            ],
-            spacing=16,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-
         self.dialog = dialog_shell(
             icon=ft.Icons.MOVIE_OUTLINED,
-            title="Edit Animation" if editing else "New Animation",
-            subtitle=f"Animation for '{self.character.name}'.",
+            title="Edit animation" if editing else "New animation",
+            subtitle=f"For {self.character.name}.",
             content=ft.Column(
                 controls=[
                     self.preset_dropdown,
                     self.name_field,
                     self.fps_field,
-                    self.direction_dropdown,
-                    loop_row,
+                    section("Direction", ft.Row(controls=[self.direction_control])),
+                    section("Playback", ft.Row(controls=[self.loop_control])),
                     self.error_text,
                 ],
                 spacing=12,
                 tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
             actions=[
                 ghost_button("Cancel", on_click=self._cancel),
                 primary_button(
-                    "Save Changes" if editing else "Create Animation",
+                    "Save changes" if editing else "Create animation",
                     icon=ft.Icons.EDIT_OUTLINED if editing else ft.Icons.ADD,
                     on_click=self._submit,
                 ),
@@ -461,9 +465,9 @@ class AnimationDialog:
             return
 
         direction = PlaybackDirection(
-            self.direction_dropdown.value or PlaybackDirection.FORWARD.value
+            _selected(self.direction_control, PlaybackDirection.FORWARD.value)
         )
-        loop = bool(self.loop_switch.value)
+        loop = _selected(self.loop_control, _LOOP) == _LOOP
         try:
             if self.animation is None:
                 animation = character_service.add_animation(

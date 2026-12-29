@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..processing import video as video_processing
 from ..processing.errors import ProcessingCancelled
-from ..processing.video import BACKGROUNDS, VIDEO_FORMATS
+from ..processing.video import BACKGROUNDS, MAX_SCALE, MIN_SCALE, VIDEO_FORMATS
 from ..utils.files import atomic_write_bytes, slugify
 from . import processing_service
 from .character_service import get_animation, get_character
@@ -29,6 +29,20 @@ ProgressCallback = Callable[[float], None]
 MIN_REPEATS = 1
 MAX_REPEATS = 20
 DEFAULT_REPEATS = 3
+SCALE_OPTIONS: tuple[int, ...] = (1, 2, 3, 4, 6, 8)
+# Review videos should be roughly this tall; small sprites are enlarged with
+# whole-number nearest-neighbour scaling so they stay crisp.
+_TARGET_REVIEW_HEIGHT = 512
+
+
+def suggest_video_scale(width: int, height: int) -> int:
+    """Largest preset scale that keeps the longest side near review size."""
+    longest = max(1, width, height)
+    best = SCALE_OPTIONS[0]
+    for scale in SCALE_OPTIONS:
+        if longest * scale <= _TARGET_REVIEW_HEIGHT:
+            best = scale
+    return best
 
 
 @dataclass(frozen=True)
@@ -36,8 +50,9 @@ class VideoExportOptions:
     format: str = "mp4"
     fps: int = 12
     background: str = "checker"
-    background_color: str = "#1B2430"
+    background_color: str = "#221E26"
     repeats: int = DEFAULT_REPEATS
+    scale: int = 1
 
 
 @dataclass(frozen=True)
@@ -47,6 +62,7 @@ class VideoExport:
     fps: int
     width: int
     height: int
+    scale: int
     frame_count: int
     source_frame_count: int
     sequence: tuple[int, ...]
@@ -98,13 +114,39 @@ def validate_options(options: VideoExportOptions) -> VideoExportOptions:
         raise ProjectValidationError(
             f"Repeats must be a whole number between {MIN_REPEATS} and {MAX_REPEATS}."
         )
+    if (
+        isinstance(options.scale, bool)
+        or not isinstance(options.scale, int)
+        or not (MIN_SCALE <= options.scale <= MAX_SCALE)
+    ):
+        raise ProjectValidationError(
+            f"Video scale must be a whole number between {MIN_SCALE} and {MAX_SCALE}."
+        )
     return VideoExportOptions(
         format=options.format,
         fps=options.fps,
         background=options.background,
         background_color=color,
         repeats=options.repeats,
+        scale=options.scale,
     )
+
+
+def repeated_sequence(sequence: tuple[int, ...] | list[int], repeats: int) -> list[int]:
+    """Concatenate ``repeats`` playback cycles without doubling the seam frame.
+
+    A play-once ping-pong cycle ends on the frame it starts with
+    (``0,1,2,1,0``); joining cycles naively would show that frame twice in a
+    row at every seam, which reads as a hitch in review videos.
+    """
+    cycle = list(sequence)
+    if not cycle or repeats < 1:
+        return []
+    seam = len(cycle) > 1 and cycle[0] == cycle[-1]
+    out = list(cycle)
+    for _ in range(repeats - 1):
+        out.extend(cycle[1:] if seam else cycle)
+    return out
 
 
 def suggest_video_filename(
@@ -158,8 +200,7 @@ def build_video(
     _check_cancel(cancel_event)
     ordered = [
         frameset.frames[index].image
-        for _ in range(normalized.repeats)
-        for index in sequence
+        for index in repeated_sequence(sequence, normalized.repeats)
     ]
     data = video_processing.encode_video(
         ordered,
@@ -167,6 +208,7 @@ def build_video(
         fps=normalized.fps,
         background=normalized.background,
         background_color=normalized.background_color,
+        scale=normalized.scale,
         progress=_scaled_progress(progress, 0.35, 1.0),
         cancel_event=cancel_event,
     )
@@ -176,6 +218,7 @@ def build_video(
         fps=normalized.fps,
         width=frameset.width,
         height=frameset.height,
+        scale=normalized.scale,
         frame_count=len(ordered),
         source_frame_count=len(frameset.frames),
         sequence=sequence,
@@ -217,10 +260,13 @@ __all__ = [
     "DEFAULT_REPEATS",
     "MAX_REPEATS",
     "MIN_REPEATS",
+    "SCALE_OPTIONS",
     "VideoExport",
     "VideoExportOptions",
     "build_video",
     "export_video",
+    "repeated_sequence",
     "suggest_video_filename",
+    "suggest_video_scale",
     "validate_options",
 ]

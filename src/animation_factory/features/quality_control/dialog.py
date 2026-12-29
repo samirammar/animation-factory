@@ -11,8 +11,10 @@ from ...core.project_manager import ProjectError, format_validation_error
 from ...ui.components.dialog import dialog_shell
 from ...ui.components.primitives import (
     form_error_text,
+    ghost_button,
     primary_button,
     secondary_button,
+    section,
     set_form_error,
     styled_text_field,
 )
@@ -23,18 +25,35 @@ if TYPE_CHECKING:
 
 # (attribute, label, kind, minimum, maximum, helper)
 THRESHOLD_FIELDS: tuple[tuple[str, str, str, float, float, str], ...] = (
-    ("alpha_content_threshold", "Alpha content threshold", "int", 1, 254, "Alpha ≥ this counts as visible."),
-    ("min_opaque_ratio", "Minimum visible ratio", "float", 0.0, 1.0, "0.005 = 0.5% of pixels."),
-    ("duplicate_max_hash_distance", "Near-duplicate hash distance", "int", 0, 64, "Lower = stricter (0–64)."),
-    ("edge_touch_margin_px", "Edge-touch margin (px)", "int", 0, 256, "Content within this margin of an edge."),
-    ("max_interior_transparency", "Max interior transparency", "float", 0.0, 1.0, "Transparent fraction inside bbox."),
-    ("position_drift_px", "Position drift limit (px)", "float", 0.0, 4096.0, "Center X / foot-line drift vs median."),
-    ("scale_height_tolerance", "Scale height tolerance", "float", 0.0, 10.0, "e.g. 0.25 = 25%."),
-    ("scale_area_tolerance", "Scale area tolerance", "float", 0.0, 10.0, "e.g. 0.35 = 35%."),
-    ("bbox_variation_tolerance", "Bbox width tolerance", "float", 0.0, 10.0, "e.g. 0.45 = 45%."),
-    ("bbox_aspect_tolerance", "Bbox aspect tolerance", "float", 0.0, 10.0, "e.g. 0.35 = 35%."),
-    ("motion_outlier_factor", "Motion outlier factor", "float", 1.0, 100.0, "Larger = fewer discontinuity flags."),
-    ("motion_min_difference", "Min motion difference", "float", 0.0, 1.0, "Floor before discontinuity flagging."),
+    ("alpha_content_threshold", "Visible alpha level", "int", 1, 254, "Pixels with alpha at or above this count as visible."),
+    ("min_opaque_ratio", "Minimum visible share", "float", 0.0, 1.0, "0.005 means 0.5% of the canvas."),
+    ("duplicate_max_hash_distance", "Near-duplicate distance", "int", 0, 64, "Lower is stricter, from 0 to 64."),
+    ("edge_touch_margin_px", "Edge margin in px", "int", 0, 256, "Flag content this close to a canvas edge."),
+    ("max_interior_transparency", "Interior transparency limit", "float", 0.0, 1.0, "Transparent share inside the content box."),
+    ("position_drift_px", "Position drift limit in px", "float", 0.0, 4096.0, "Centre and foot line, compared with the median."),
+    ("scale_height_tolerance", "Height change allowed", "float", 0.0, 10.0, "0.25 means 25%."),
+    ("scale_area_tolerance", "Area change allowed", "float", 0.0, 10.0, "0.35 means 35%."),
+    ("bbox_variation_tolerance", "Bounding box width change", "float", 0.0, 10.0, "0.45 means 45%."),
+    ("bbox_aspect_tolerance", "Bounding box aspect change", "float", 0.0, 10.0, "0.35 means 35%."),
+    ("motion_outlier_factor", "Sudden jump factor", "float", 1.0, 100.0, "Higher flags fewer jumps between frames."),
+    ("motion_min_difference", "Smallest jump to flag", "float", 0.0, 1.0, "Changes below this are never flagged."),
+)
+
+# Dialog groups: (section title, attributes in order).
+THRESHOLD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Visibility", ("alpha_content_threshold", "min_opaque_ratio", "max_interior_transparency")),
+    ("Duplicates and edges", ("duplicate_max_hash_distance", "edge_touch_margin_px")),
+    (
+        "Position and size",
+        (
+            "position_drift_px",
+            "scale_height_tolerance",
+            "scale_area_tolerance",
+            "bbox_variation_tolerance",
+            "bbox_aspect_tolerance",
+        ),
+    ),
+    ("Motion", ("motion_outlier_factor", "motion_min_difference")),
 )
 
 
@@ -49,45 +68,46 @@ class QualityThresholdsDialog:
         self._load_values(self.project.quality_thresholds)
 
     def _build(self) -> None:
+        for attr, label, _kind, _minimum, _maximum, helper in THRESHOLD_FIELDS:
+            self.fields[attr] = styled_text_field(label=label, helper=helper, expand=True)
         controls: list[ft.Control] = [ft.Container(height=12)]
-        for index in range(0, len(THRESHOLD_FIELDS), 2):
-            pair = THRESHOLD_FIELDS[index : index + 2]
-            row_fields: list[ft.Control] = []
-            for attr, label, _kind, _minimum, _maximum, helper in pair:
-                field = styled_text_field(label=label, helper=helper, expand=True)
-                self.fields[attr] = field
-                row_fields.append(field)
-            controls.append(ft.Row(controls=row_fields, spacing=8))
+        for title, attrs in THRESHOLD_GROUPS:
+            rows: list[ft.Control] = []
+            for index in range(0, len(attrs), 2):
+                pair: list[ft.Control] = [self.fields[attr] for attr in attrs[index : index + 2]]
+                if len(pair) == 1:
+                    pair.append(ft.Container(expand=True))
+                rows.append(ft.Row(controls=pair, spacing=10))
+            controls.append(section(title, *rows))
+            controls.append(ft.Container(height=4))
         controls.append(
             ft.Text(
-                "Changing thresholds marks existing quality reports as outdated; "
-                "re-run checks to refresh them.",
-                size=11,
+                "Changing thresholds marks existing quality reports as out of date. "
+                "Run checks again to refresh them.",
+                size=12,
                 color=COLORS.text_muted,
             )
         )
         self.error_text = form_error_text()
         controls.append(self.error_text)
 
-        self.reset_button = secondary_button(
-            "Defaults", on_click=self._on_reset_defaults
+        self.reset_button = ghost_button(
+            "Restore defaults", on_click=self._on_reset_defaults
         )
-        self.cancel_button = secondary_button(
-            "Cancel", icon=ft.Icons.CLOSE, on_click=self._on_cancel
-        )
+        self.cancel_button = secondary_button("Cancel", on_click=self._on_cancel)
         self.save_button = primary_button(
-            "Save Thresholds",
+            "Save thresholds",
             icon=ft.Icons.SAVE_OUTLINED,
             on_click=self._on_save,
         )
         self.dialog = dialog_shell(
             icon=ft.Icons.TUNE,
-            title="Quality Thresholds",
-            subtitle="Project-level thresholds for automated checks.",
+            title="Quality thresholds",
+            subtitle="Limits the checks use for every animation in this project.",
             width=780,
             scrollable=False,
             content=ft.Container(
-                height=430,
+                height=470,
                 padding=ft.Padding.only(top=4, right=8),
                 content=ft.Column(
                     controls=controls,
@@ -172,7 +192,7 @@ class QualityThresholdsDialog:
         self._close()
         self.app.refresh()
         self.app.show_snack(
-            "Quality thresholds saved; existing reports are now outdated until re-run.",
+            "Thresholds saved. Run checks again to refresh existing reports.",
             kind="success",
         )
 

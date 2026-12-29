@@ -28,16 +28,21 @@ from ...processing.errors import ProcessingCancelled, ProcessingError
 from ...processing.sprite_builder import WARN_SHEET_DIMENSION, SheetLayoutInfo
 from ...ui.components.primitives import (
     badge,
+    big_number,
     card,
-    card_header,
     empty_state,
     form_error_text,
+    inspector,
     page_header,
     primary_button,
     secondary_button,
+    section,
+    segmented_control,
     set_form_error,
+    stage,
     styled_dropdown,
     styled_text_field,
+    toggle_chip,
 )
 from ...ui.theme import COLORS
 
@@ -46,32 +51,57 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_PREVIEW_WIDTH = 760
-_PREVIEW_HEIGHT = 360
+_PREVIEW_WIDTH = 880
+_PREVIEW_HEIGHT = 420
+_STAGE_HEIGHT = 460
+
+# Short labels for the layout segmented control (values are SpriteSheetLayout).
+_LAYOUT_LABELS: dict[SpriteSheetLayout, str] = {
+    SpriteSheetLayout.HORIZONTAL: "Row",
+    SpriteSheetLayout.VERTICAL: "Column",
+    SpriteSheetLayout.GRID: "Grid",
+}
+
+
+def _rgba(value: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    cleaned = value.lstrip("#")[-6:]
+    return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16), alpha)
+
 
 def _render_sheet_preview(
     image: Image.Image, layout: SheetLayoutInfo, *, width: int = _PREVIEW_WIDTH, height: int = _PREVIEW_HEIGHT
 ) -> bytes:
-    """Scale a generated sheet onto a checkerboard for display; never saves it."""
-    canvas = Image.new("RGBA", (width, height), (13, 19, 27, 255))
-    draw = ImageDraw.Draw(canvas)
-    cell = 16
-    for y in range(0, height, cell):
-        for x in range(0, width, cell):
-            if ((x // cell) + (y // cell)) % 2 == 0:
-                draw.rectangle([x, y, x + cell - 1, y + cell - 1], fill=(22, 31, 43, 255))
+    """Scale a generated sheet for display on the stage; never saves it.
+
+    The checkerboard is drawn only inside the sheet's real bounds and the rest
+    stays transparent, so the sheet reads as a lit card on the stage and its
+    exact edges (including power-of-two padding) are visible.
+    """
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     margin = 18
     box_w = max(1, width - margin * 2)
     box_h = max(1, height - margin * 2)
     scale = min(box_w / max(1, image.width), box_h / max(1, image.height))
     scaled_w = max(1, round(image.width * scale))
     scaled_h = max(1, round(image.height * scale))
-    resized = image.convert("RGBA").resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
     left = (width - scaled_w) // 2
     top = (height - scaled_h) // 2
+
+    backdrop = Image.new("RGBA", (scaled_w, scaled_h), _rgba(COLORS.surface))
+    draw = ImageDraw.Draw(backdrop)
+    cell = 12
+    light = _rgba(COLORS.surface_alt)
+    for y in range(0, scaled_h, cell):
+        for x in range(0, scaled_w, cell):
+            if ((x // cell) + (y // cell)) % 2 == 0:
+                draw.rectangle([x, y, x + cell - 1, y + cell - 1], fill=light)
+    canvas.alpha_composite(backdrop, dest=(left, top))
+
+    resized = image.convert("RGBA").resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
     canvas.alpha_composite(resized, dest=(left, top))
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay)
+    frame_outline = _rgba(COLORS.accent, 150)
     for rect in layout.rects:
         x0 = left + round(rect.x * scale)
         y0 = top + round(rect.y * scale)
@@ -79,15 +109,39 @@ def _render_sheet_preview(
         y1 = top + round((rect.y + rect.h) * scale)
         overlay_draw.rectangle(
             [x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)],
-            outline=(76, 141, 255, 150),
+            outline=frame_outline,
             width=1,
         )
+    overlay_draw.rectangle(
+        [left - 1, top - 1, left + scaled_w, top + scaled_h],
+        outline=_rgba(COLORS.border_strong),
+        width=1,
+    )
     canvas.alpha_composite(overlay)
     buffer = io.BytesIO()
     canvas.save(buffer, format="PNG")
     return buffer.getvalue()
 
 
+def _choice(event: object) -> str | None:
+    """Selected value of a segmented control."""
+    control = getattr(event, "control", None)
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, (list, tuple, set)):
+        return next(iter(selected), None)
+    return None
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _readout(value: ft.Row, caption: str) -> ft.Column:
+    return ft.Column(
+        controls=[value, ft.Text(caption, size=11, color=COLORS.text_dim)],
+        spacing=0,
+        tight=True,
+    )
 
 
 class SpriteSheetView:
@@ -106,10 +160,23 @@ class SpriteSheetView:
         self._form_controls: list[Any] = []
         self._selector_controls: list[Any] = []
 
-        self._preview_host = ft.Container(height=_PREVIEW_HEIGHT)
-        self._dimensions_text = ft.Text("—", size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
+        self._preview_host = ft.Container(alignment=ft.Alignment.CENTER, expand=True)
+        self._size_readout = big_number("—", "px")
+        self._frames_readout = big_number("—", "frames")
+        self._grid_readout = big_number("—", "")
+        self._fps_readout = big_number("—", "fps")
         self._meta_text = ft.Text("", size=12, color=COLORS.text_muted)
-        self._oversized_banner = ft.Container(visible=False)
+        self._status_host = ft.Container()
+        self._padding_badge = badge(
+            "Padded to power of two", color=COLORS.text_muted, bgcolor=COLORS.surface_alt
+        )
+        self._padding_badge.visible = False
+        self._oversized_banner = ft.Container(
+            visible=False,
+            bgcolor=COLORS.warning_soft,
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+        )
         self._output_paths_text = ft.Text("", size=11, color=COLORS.text_dim, selectable=True)
         self._error_text = form_error_text()
         self._feedback_text = ft.Text("", size=12, color=COLORS.info, visible=False)
@@ -131,7 +198,10 @@ class SpriteSheetView:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         self.generate_button = primary_button(
-            "Generate Sheet", icon=ft.Icons.SAVE_OUTLINED, on_click=self._on_generate
+            "Save sheet",
+            icon=ft.Icons.SAVE_OUTLINED,
+            on_click=self._on_generate,
+            tooltip="Write the sheet PNG and its JSON metadata into spritesheets/",
         )
 
     # --------------------------------------------------------------- selection
@@ -179,17 +249,23 @@ class SpriteSheetView:
             options=[
                 ft.DropdownOption(
                     key=item.id,
-                    text=f"{item.name} · {len(item.frames)} frame{'s' if len(item.frames) != 1 else ''}",
+                    text=f"{item.name} ({_plural(len(item.frames), 'frame')})",
                 )
                 for item in character.animations
             ],
             on_select=self._on_animation_select,
             expand=True,
+            hint_text="No animations yet",
         )
         self._selector_controls = [self.char_dropdown, self.anim_dropdown]
-        return card(
-            ft.Row(controls=[self.char_dropdown, self.anim_dropdown], spacing=10),
-            padding=14,
+        return ft.Row(
+            controls=[
+                ft.Container(content=self.char_dropdown, width=240),
+                ft.Container(content=self.anim_dropdown, width=300),
+                self._status_host,
+            ],
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def _on_character_select(self, event: ft.Event[ft.Dropdown]) -> None:
@@ -212,13 +288,13 @@ class SpriteSheetView:
     def build(self) -> ft.Control:
         project = self.project
         subtitle = (
-            "Build one sprite sheet per animation from the final processed frames. "
-            "Source images and processing outputs are never modified."
+            "Pack an animation's final frames into one sheet. Your source art and "
+            "processed frames are never changed."
         )
         if project is None:
             return ft.Column(
                 controls=[
-                    page_header("Sprite Sheet Generator", subtitle),
+                    page_header("Sprite Sheets", subtitle),
                     card(
                         empty_state(
                             icon=ft.Icons.GRID_ON_OUTLINED,
@@ -226,12 +302,12 @@ class SpriteSheetView:
                             message="Create or open a project to build sprite sheets.",
                             actions=[
                                 primary_button(
-                                    "New Project",
+                                    "New project",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_project,
                                 ),
                                 secondary_button(
-                                    "Open Project",
+                                    "Open project",
                                     icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                                     on_click=self.app.request_open_project,
                                 ),
@@ -247,7 +323,7 @@ class SpriteSheetView:
         if character is None:
             return ft.Column(
                 controls=[
-                    page_header("Sprite Sheet Generator", subtitle),
+                    page_header("Sprite Sheets", subtitle),
                     card(
                         empty_state(
                             icon=ft.Icons.GROUPS_OUTLINED,
@@ -255,12 +331,12 @@ class SpriteSheetView:
                             message="Create a character and add animations with frames first.",
                             actions=[
                                 primary_button(
-                                    "New Character",
+                                    "New character",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_character,
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -276,7 +352,7 @@ class SpriteSheetView:
         if animation is None:
             return ft.Column(
                 controls=[
-                    page_header("Sprite Sheet Generator", subtitle),
+                    page_header("Sprite Sheets", subtitle),
                     self._build_selectors(character, None),
                     card(
                         empty_state(
@@ -285,12 +361,12 @@ class SpriteSheetView:
                             message="Create an animation and import frames to build a sprite sheet.",
                             actions=[
                                 primary_button(
-                                    "New Animation",
+                                    "New animation",
                                     icon=ft.Icons.ADD,
                                     on_click=partial(self.app.request_new_animation, character.id),
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -307,7 +383,7 @@ class SpriteSheetView:
         if not animation.frames:
             return ft.Column(
                 controls=[
-                    page_header("Sprite Sheet Generator", subtitle),
+                    page_header("Sprite Sheets", subtitle),
                     selectors,
                     card(
                         empty_state(
@@ -319,7 +395,7 @@ class SpriteSheetView:
                             ),
                             actions=[
                                 primary_button(
-                                    "Import Frames",
+                                    "Import frames",
                                     icon=ft.Icons.FILE_UPLOAD_OUTLINED,
                                     on_click=partial(
                                         self.app.request_import_frames,
@@ -328,7 +404,7 @@ class SpriteSheetView:
                                     ),
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -342,75 +418,44 @@ class SpriteSheetView:
             )
 
         config = animation.sheet_config
-        self.layout_dropdown = styled_dropdown(
-            label="Layout",
-            value=config.layout.value,
-            options=[
-                ft.DropdownOption(key=layout.value, text=layout.label)
-                for layout in SpriteSheetLayout
-            ],
+        self.layout_control = segmented_control(
+            options=[(layout.value, _LAYOUT_LABELS[layout]) for layout in SpriteSheetLayout],
+            selected=config.layout.value,
+            on_change=self._on_control_change,
+            tooltip="How frames are arranged on the sheet",
+            expand=True,
+        )
+
+        def number_field(label: str, value: int) -> ft.TextField:
+            return styled_text_field(
+                label=label,
+                value=str(value),
+                keyboard_type=ft.KeyboardType.NUMBER,
+                on_change=self._on_control_change,
+                expand=True,
+                dense=True,
+            )
+
+        self.max_columns_field = number_field("Max columns", config.max_columns)
+        self.spacing_x_field = number_field("Horizontal (px)", config.spacing_x)
+        self.spacing_y_field = number_field("Vertical (px)", config.spacing_y)
+        self.margin_left_field = number_field("Left (px)", config.margin_left)
+        self.margin_top_field = number_field("Top (px)", config.margin_top)
+        self.margin_right_field = number_field("Right (px)", config.margin_right)
+        self.margin_bottom_field = number_field("Bottom (px)", config.margin_bottom)
+        self.power_two_chip = toggle_chip(
+            "Power of two",
+            selected=config.power_of_two,
+            icon=ft.Icons.CROP_SQUARE_ROUNDED,
             on_select=self._on_control_change,
-            expand=True,
+            tooltip="Round the sheet up to the next power of two; frames stay anchored top-left",
         )
-        self.max_columns_field = styled_text_field(
-            label="Max columns",
-            value=str(config.max_columns),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            helper="Used by grid layout only.",
-            expand=True,
-        )
-        self.spacing_x_field = styled_text_field(
-            label="Spacing X (px)",
-            value=str(config.spacing_x),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.spacing_y_field = styled_text_field(
-            label="Spacing Y (px)",
-            value=str(config.spacing_y),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.margin_left_field = styled_text_field(
-            label="Margin left (px)",
-            value=str(config.margin_left),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.margin_top_field = styled_text_field(
-            label="Margin top (px)",
-            value=str(config.margin_top),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.margin_right_field = styled_text_field(
-            label="Margin right (px)",
-            value=str(config.margin_right),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.margin_bottom_field = styled_text_field(
-            label="Margin bottom (px)",
-            value=str(config.margin_bottom),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_control_change,
-            expand=True,
-        )
-        self.power_two_checkbox = ft.Checkbox(
-            label="Power-of-two dimensions (next power of two, content anchored top-left)",
-            value=config.power_of_two,
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=13, color=COLORS.text),
-            on_change=self._on_control_change,
+        self._columns_row = ft.Row(
+            controls=[self.max_columns_field],
+            visible=config.layout is SpriteSheetLayout.GRID,
         )
         self._form_controls = [
-            self.layout_dropdown,
+            self.layout_control,
             self.max_columns_field,
             self.spacing_x_field,
             self.spacing_y_field,
@@ -418,9 +463,8 @@ class SpriteSheetView:
             self.margin_top_field,
             self.margin_right_field,
             self.margin_bottom_field,
-            self.power_two_checkbox,
+            self.power_two_chip,
         ]
-        self.max_columns_field.disabled = config.layout is not SpriteSheetLayout.GRID or self._busy
 
         rel_png, rel_json = sprite_service.sheet_relative_paths(
             project, character.id, animation.id
@@ -428,14 +472,14 @@ class SpriteSheetView:
         output_dir = project.directory if project.directory is not None else None
         png_abs = str(output_dir / rel_png) if output_dir is not None else rel_png
         json_abs = str(output_dir / rel_json) if output_dir is not None else rel_json
-        self._output_paths_text.value = f"PNG: {png_abs}\nMetadata: {json_abs}"
+        self._output_paths_text.value = f"{png_abs}\n{json_abs}"
         generated = bool(
             output_dir is not None
             and (output_dir / rel_png).is_file()
             and (output_dir / rel_json).is_file()
         )
-        status_badge = badge(
-            "Saved sheet exists" if generated else "Not generated yet",
+        self._status_host.content = badge(
+            "Sheet saved" if generated else "Not saved yet",
             color=COLORS.success if generated else COLORS.text_muted,
             bgcolor=COLORS.success_soft if generated else COLORS.surface_alt,
         )
@@ -444,92 +488,96 @@ class SpriteSheetView:
             icon=ft.Icons.HOURGLASS_EMPTY,
         )
 
-        controls_card = card(
-            ft.Column(
+        settings = inspector(
+            section(
+                "Layout",
+                ft.Row(controls=[self.layout_control]),
+                self._columns_row,
+            ),
+            section(
+                "Spacing between frames",
+                ft.Row(controls=[self.spacing_x_field, self.spacing_y_field], spacing=8),
+            ),
+            section(
+                "Margins",
+                ft.Row(controls=[self.margin_left_field, self.margin_right_field], spacing=8),
+                ft.Row(controls=[self.margin_top_field, self.margin_bottom_field], spacing=8),
+            ),
+            section(
+                "Texture size",
+                ft.Row(controls=[self.power_two_chip]),
+                note="Some older GPUs and engines want power-of-two textures.",
+            ),
+            section(
+                "Saved to",
+                self._output_paths_text,
+                note="Saving replaces the PNG and JSON together, never one without the other.",
+            ),
+            spacing=18,
+        )
+        sheet_stage = stage(
+            ft.Stack(
                 controls=[
-                    card_header(
-                        "Sheet Settings",
-                        "Configure layout, spacing, margins, and power-of-two padding for "
-                        f"'{animation.name}'.",
-                        trailing=status_badge,
-                    ),
-                    ft.Row(
-                        controls=[
-                            self.layout_dropdown,
-                            self.max_columns_field,
-                        ],
-                        spacing=10,
-                    ),
-                    ft.Row(controls=[self.spacing_x_field, self.spacing_y_field], spacing=10),
-                    ft.Row(
-                        controls=[
-                            self.margin_left_field,
-                            self.margin_top_field,
-                            self.margin_right_field,
-                            self.margin_bottom_field,
-                        ],
-                        spacing=10,
-                    ),
-                    self.power_two_checkbox,
                     ft.Container(
-                        content=ft.Column(
-                            controls=[
-                                ft.Text(
-                                    "OUTPUT FILES",
-                                    size=10,
-                                    weight=ft.FontWeight.W_600,
-                                    color=COLORS.text_dim,
-                                ),
-                                self._output_paths_text,
-                            ],
-                            spacing=3,
-                            tight=True,
-                        ),
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=10),
-                        bgcolor=COLORS.surface_alt,
-                        border_radius=8,
+                        content=self._preview_host,
+                        left=0,
+                        right=0,
+                        top=0,
+                        bottom=0,
+                        padding=ft.Padding.only(left=12, right=12, top=36, bottom=12),
+                        alignment=ft.Alignment.CENTER,
                     ),
+                    ft.Container(content=self._padding_badge, left=16, top=14),
                 ],
-                spacing=12,
-                tight=True,
+                expand=True,
             ),
-            padding=18,
+            height=_STAGE_HEIGHT,
         )
-        preview_card = card(
-            ft.Column(
-                controls=[
-                    card_header(
-                        "Live Preview",
-                        "Scaled for display only. Frame outlines show exact sheet rectangles.",
-                    ),
-                    self._preview_host,
-                    ft.Row(
-                        controls=[self._dimensions_text, ft.Container(expand=True), self._meta_text],
-                        spacing=10,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    self._oversized_banner,
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=18,
+        readouts = ft.Row(
+            controls=[
+                _readout(self._size_readout, "Sheet size"),
+                _readout(self._frames_readout, "On the sheet"),
+                _readout(self._grid_readout, "Columns × rows"),
+                _readout(self._fps_readout, "Saved frame rate"),
+                ft.Container(expand=True),
+            ],
+            spacing=36,
+            vertical_alignment=ft.CrossAxisAlignment.END,
         )
-        self.generate_button.disabled = self._busy
+        work_area = ft.Column(
+            controls=[
+                sheet_stage,
+                ft.Container(
+                    content=ft.Column(
+                        controls=[readouts, self._meta_text],
+                        spacing=6,
+                        tight=True,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=4),
+                ),
+                self._oversized_banner,
+                self._progress_row,
+                self._error_text,
+                self._feedback_text,
+            ],
+            spacing=14,
+            tight=True,
+            expand=True,
+        )
         self._set_busy_controls()
         root = ft.Column(
             controls=[
                 page_header(
-                    "Sprite Sheet Generator",
+                    "Sprite Sheets",
                     subtitle,
                     actions=[self.generate_button],
                 ),
                 selectors,
-                controls_card,
-                self._progress_row,
-                self._error_text,
-                self._feedback_text,
-                preview_card,
+                ft.Row(
+                    controls=[work_area, settings],
+                    spacing=16,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
             ],
             spacing=16,
             tight=True,
@@ -563,22 +611,27 @@ class SpriteSheetView:
             field.error = "Enter a whole number."
             raise ValueError(f"{label} must be a whole number.") from None
 
+    def _layout_value(self) -> str:
+        selected = getattr(self, "layout_control", None)
+        values = list(getattr(selected, "selected", None) or [])
+        return str(values[0]) if values else SpriteSheetLayout.HORIZONTAL.value
+
     def _read_config(self) -> SpriteSheetConfig | None:
         if self.animation is None:
             return None
         self._clear_field_errors()
         try:
-            layout = SpriteSheetLayout(str(self.layout_dropdown.value))
+            layout = SpriteSheetLayout(self._layout_value())
             config = SpriteSheetConfig(
                 layout=layout,
                 max_columns=self._read_int(self.max_columns_field, "Max columns"),
-                spacing_x=self._read_int(self.spacing_x_field, "Spacing X"),
-                spacing_y=self._read_int(self.spacing_y_field, "Spacing Y"),
+                spacing_x=self._read_int(self.spacing_x_field, "Horizontal spacing"),
+                spacing_y=self._read_int(self.spacing_y_field, "Vertical spacing"),
                 margin_left=self._read_int(self.margin_left_field, "Margin left"),
                 margin_top=self._read_int(self.margin_top_field, "Margin top"),
                 margin_right=self._read_int(self.margin_right_field, "Margin right"),
                 margin_bottom=self._read_int(self.margin_bottom_field, "Margin bottom"),
-                power_of_two=bool(self.power_two_checkbox.value),
+                power_of_two=bool(self.power_two_chip.selected),
             )
         except ValidationError as exc:
             parts = []
@@ -608,8 +661,15 @@ class SpriteSheetView:
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         )
-        self._dimensions_text.value = "—"
+        for readout in (
+            self._size_readout,
+            self._frames_readout,
+            self._grid_readout,
+            self._fps_readout,
+        ):
+            readout.controls[0].value = "—"
         self._meta_text.value = ""
+        self._padding_badge.visible = False
 
     def _set_error(self, message: str | None) -> None:
         set_form_error(self._error_text, message)
@@ -617,9 +677,7 @@ class SpriteSheetView:
     def _on_control_change(self, _event: object = None) -> None:
         if self._disposed or self._busy:
             return
-        self.max_columns_field.disabled = (
-            str(self.layout_dropdown.value) != SpriteSheetLayout.GRID.value
-        )
+        self._sync_columns_field()
         self._set_error(None)
         self._request_preview()
         self.app.page.update()
@@ -692,31 +750,34 @@ class SpriteSheetView:
             alignment=ft.Alignment.CENTER,
             content=ft.Image(
                 src=preview_bytes,
-                width=_PREVIEW_WIDTH,
-                height=_PREVIEW_HEIGHT,
                 fit=ft.BoxFit.CONTAIN,
-                border_radius=6,
+                gapless_playback=True,
             ),
         )
         layout = build.layout
-        self._dimensions_text.value = (
-            f"{layout.width} × {layout.height} px · {layout.columns} × {layout.rows} "
-            f"({layout.columns} column{'s' if layout.columns != 1 else ''}, "
-            f"{layout.rows} row{'s' if layout.rows != 1 else ''})"
-        )
+        frame_count = len(build.metadata["frames"])
+        self._size_readout.controls[0].value = f"{layout.width}×{layout.height}"
+        self._frames_readout.controls[0].value = str(frame_count)
+        self._frames_readout.controls[1].value = "frame" if frame_count == 1 else "frames"
+        self._grid_readout.controls[0].value = f"{layout.columns}×{layout.rows}"
+        self._fps_readout.controls[0].value = str(build.metadata["fps"])
+        try:
+            layout_label = SpriteSheetLayout(layout.layout).label
+        except ValueError:
+            layout_label = str(layout.layout)
         self._meta_text.value = (
-            f"{len(build.metadata['frames'])} frames · {build.metadata['fps']} FPS · "
-            f"{layout.layout}"
-            + (" · power-of-two padded" if layout.power_of_two_applied else "")
+            f"{layout_label} layout. Blue outlines show each frame's exact rectangle; "
+            "the preview is scaled to fit and is not saved."
         )
+        self._padding_badge.visible = bool(layout.power_of_two_applied)
         if layout.oversized:
             self._oversized_banner.content = ft.Row(
                 controls=[
                     ft.Icon(ft.Icons.WARNING_AMBER, size=18, color=COLORS.warning),
                     ft.Text(
-                        f"Large sheet: {layout.width}×{layout.height}px exceeds "
-                        f"{WARN_SHEET_DIMENSION}px on at least one axis. Some GPUs and "
-                        "engines may reject oversized textures; consider a grid layout.",
+                        f"This sheet is {layout.width}×{layout.height} px, larger than "
+                        f"{WARN_SHEET_DIMENSION} px on at least one side. Some GPUs and "
+                        "engines reject textures this big; try the grid layout.",
                         size=12,
                         color=COLORS.warning,
                         expand=True,
@@ -893,14 +954,19 @@ class SpriteSheetView:
     def _set_busy_controls(self) -> None:
         for control in [*self._selector_controls, *self._form_controls]:
             control.disabled = self._busy
-        if hasattr(self, "max_columns_field"):
-            self.max_columns_field.disabled = self._busy or (
-                str(self.layout_dropdown.value) != SpriteSheetLayout.GRID.value
-            )
+        self._sync_columns_field()
         self.generate_button.disabled = self._busy
         self._cancel_button.disabled = not self._busy or (
             self._cancel_event is not None and self._cancel_event.is_set()
         )
+
+    def _sync_columns_field(self) -> None:
+        """Max columns only applies to the grid layout, so only show it there."""
+        if not hasattr(self, "max_columns_field"):
+            return
+        is_grid = self._layout_value() == SpriteSheetLayout.GRID.value
+        self.max_columns_field.disabled = self._busy or not is_grid
+        self._columns_row.visible = is_grid
 
     def dispose(self) -> None:
         self._disposed = True

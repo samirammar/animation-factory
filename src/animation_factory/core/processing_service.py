@@ -32,7 +32,12 @@ from ..processing.alignment import AlignmentOutcome, AlignmentSpec, align_frame
 from ..processing.background import apply_background_removal
 from ..processing.errors import PipelineError, ProcessingCancelled, ProcessingError
 from ..processing.image_loader import ImageLoadError, load_rgba
-from ..processing.normalization import NormalizationSpec, compute_shared_scale, normalize_frame
+from ..processing.normalization import (
+    NormalizationSpec,
+    compute_shared_scale,
+    match_character_size,
+    normalize_frame,
+)
 from ..utils.files import atomic_write_json, read_json
 from .character_service import get_animation, get_character
 from .constants import WORKING_DIR
@@ -370,6 +375,7 @@ def _compute_normalization_stage(
         allow_upscale=normalization.allow_upscale,
     )
     _check_cancel(cancel_event)
+    images = match_character_size(images, spec)
     scale = compute_shared_scale(images, spec)
     outputs: list[Image.Image] = []
     metadata: list[dict[str, Any]] = []
@@ -1077,6 +1083,7 @@ def preview_pipeline(
         allow_upscale=normalization.allow_upscale,
     )
     _check_cancel(cancel_event)
+    background_images = match_character_size(background_images, spec)
     shared_scale = compute_shared_scale(background_images, spec)
     normalized: list[Image.Image] = []
     for index, image in enumerate(background_images):

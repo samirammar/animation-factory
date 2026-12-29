@@ -148,6 +148,7 @@ class PivotConfig(BaseModel):
 class BackgroundRemovalMode(StrEnum):
     NONE = "none"
     COLOR = "color"
+    SCREEN = "screen"
     REMBG = "rembg"
 
     @property
@@ -155,18 +156,21 @@ class BackgroundRemovalMode(StrEnum):
         return {
             BackgroundRemovalMode.NONE: "Already transparent (none)",
             BackgroundRemovalMode.COLOR: "Color keying",
+            BackgroundRemovalMode.SCREEN: "Screen color (all of it, clean edges)",
             BackgroundRemovalMode.REMBG: "AI (rembg)",
         }[self]
 
 
 class ScaleMode(StrEnum):
     FIT = "fit"
+    MATCH = "match"
     NONE = "none"
 
     @property
     def label(self) -> str:
         return {
             ScaleMode.FIT: "Fit uniformly (shared scale)",
+            ScaleMode.MATCH: "Match character size, then fit",
             ScaleMode.NONE: "Canvas only (no scaling)",
         }[self]
 
@@ -679,6 +683,72 @@ class RecentProject(BaseModel):
     last_opened: datetime = Field(default_factory=utcnow)
 
 
+class GenerationRoute(StrEnum):
+    """How key poses are generated."""
+
+    BROWSER = "browser"
+    API = "api"
+
+    @property
+    def label(self) -> str:
+        return {"browser": "Browser", "api": "API"}[self.value]
+
+
+class ImageProvider(StrEnum):
+    """Image APIs the API route can call."""
+
+    GEMINI = "gemini"
+    OPENAI = "openai"
+
+    @property
+    def label(self) -> str:
+        return {"gemini": "Gemini", "openai": "OpenAI"}[self.value]
+
+
+class GenerationSettings(BaseModel):
+    """Where generated key poses come from.
+
+    The browser route drives the Gemini website in Chrome with its own
+    profile (sign in once). The API route calls an image API with any model
+    the user picks; keys come from environment variables and are never
+    written to the settings file.
+    """
+
+    model_config = ConfigDict(validate_assignment=True, extra="ignore")
+
+    route: GenerationRoute = GenerationRoute.BROWSER
+    provider: ImageProvider = ImageProvider.GEMINI
+    model: str = Field(default="", max_length=200)
+    browser_url: str = Field(default="https://gemini.google.com/app", max_length=500)
+    browser_profile_dir: Path | None = None
+    # Show the Chrome window while generating; off runs it in the background.
+    browser_visible: bool = True
+    max_attempts: int = Field(default=3, ge=1, le=10)
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, value: str) -> str:
+        value = value.strip()
+        if value.startswith("models/"):  # Gemini lists models with this prefix
+            value = value[len("models/"):]
+        if any(ch.isspace() for ch in value):
+            raise ValueError("model names cannot contain spaces")
+        return value
+
+    @field_validator("browser_url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value.startswith("https://"):
+            raise ValueError("the browser address must start with https://")
+        return value
+
+    @field_validator("browser_profile_dir")
+    @classmethod
+    def _expand_profile(cls, value: Path | None) -> Path | None:
+        return value.expanduser() if value is not None else None
+
+
 class AppSettings(BaseModel):
     """User-level settings persisted in the application data directory."""
 
@@ -691,6 +761,7 @@ class AppSettings(BaseModel):
     max_recent_projects: int = Field(default=MAX_RECENT_PROJECTS, ge=1, le=50)
     restore_last_project: bool = True
     last_project_path: Path | None = None
+    generation: GenerationSettings = Field(default_factory=GenerationSettings)
 
     @field_validator("default_projects_root")
     @classmethod

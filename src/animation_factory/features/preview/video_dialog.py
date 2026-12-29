@@ -43,7 +43,8 @@ class VideoExportDialog:
         *,
         default_fps: int | None = None,
         background: str = "checker",
-        background_color: str = "#1B2430",
+        background_color: str = "#221E26",
+        frame_size: tuple[int, int] | None = None,
     ) -> None:
         self.app = app
         self.project = app.current_project
@@ -60,11 +61,17 @@ class VideoExportDialog:
         self._cancel_event: threading.Event | None = None
         self._progress_token = 0
         self._default_fps = default_fps or self.animation.fps
+        self._frame_size = frame_size
+        self._default_scale = (
+            video_export_service.suggest_video_scale(*frame_size)
+            if frame_size is not None
+            else 1
+        )
         self._background = background if background in ("checker", "color") else "checker"
         try:
             self._background_color = normalize_hex_color(background_color)
         except ValueError:
-            self._background_color = "#1B2430"
+            self._background_color = "#221E26"
         self._build()
 
     # ------------------------------------------------------------------ layout
@@ -95,6 +102,16 @@ class VideoExportDialog:
                 " cycles in the file"
             ),
             keyboard_type=ft.KeyboardType.NUMBER,
+            expand=True,
+        )
+        self.scale_dropdown = styled_dropdown(
+            label="Scale",
+            value=str(self._default_scale),
+            options=[
+                ft.DropdownOption(key=str(scale), text=self._scale_label(scale))
+                for scale in video_export_service.SCALE_OPTIONS
+            ],
+            on_select=self._on_scale_changed,
             expand=True,
         )
         self.background_dropdown = styled_dropdown(
@@ -131,6 +148,7 @@ class VideoExportDialog:
             self.fps_field,
             self.background_dropdown,
             self.repeats_field,
+            self.scale_dropdown,
             self.bg_color_field,
         ]
         self.error_text = form_error_text()
@@ -140,7 +158,7 @@ class VideoExportDialog:
         )
         self.progress_label = ft.Text("", size=12, color=COLORS.text_muted)
         self.cancel_export_button = secondary_button(
-            "Cancel Export", icon=ft.Icons.CLOSE, on_click=self._on_cancel_export
+            "Cancel export", icon=ft.Icons.CLOSE, on_click=self._on_cancel_export
         )
         self.progress_row = ft.Row(
             controls=[
@@ -156,7 +174,7 @@ class VideoExportDialog:
             "Cancel", icon=ft.Icons.CLOSE, on_click=self._on_cancel
         )
         self.export_button = primary_button(
-            "Export Video",
+            "Export video",
             icon=ft.Icons.MOVIE_OUTLINED,
             on_click=self._on_export,
         )
@@ -170,11 +188,13 @@ class VideoExportDialog:
                     controls=[self.background_dropdown, self.repeats_field],
                     spacing=10,
                 ),
+                ft.Row(controls=[self.scale_dropdown], spacing=10),
                 self.bg_color_row,
                 ft.Text(
                     f"Exports the final processed frames in the animation's saved "
-                    f"direction ({direction}) and loop setting. Preview zoom and grid "
-                    "are not included. GIF files loop forever in viewers.",
+                    f"direction ({direction}) and loop setting. Scaling uses whole "
+                    "pixels so sprites stay sharp. Preview zoom and grid are not "
+                    "included. GIF files loop forever in viewers.",
                     size=11,
                     color=COLORS.text_dim,
                 ),
@@ -187,7 +207,7 @@ class VideoExportDialog:
         )
         self.dialog = dialog_shell(
             icon=ft.Icons.MOVIE_OUTLINED,
-            title="Export Video",
+            title="Export video",
             subtitle="Save a review video of this animation's final frames.",
             width=560,
             scrollable=False,
@@ -201,7 +221,16 @@ class VideoExportDialog:
         self.app.page.show_dialog(self.dialog)
         self.app.page.update()
 
+    def _scale_label(self, scale: int) -> str:
+        if self._frame_size is None:
+            return f"{scale}×"
+        width, height = self._frame_size
+        return f"{scale}×  ({width * scale}×{height * scale} px)"
+
     # ----------------------------------------------------------------- actions
+
+    def _on_scale_changed(self, _event: object = None) -> None:
+        self.app.page.update()
 
     def _on_format_changed(self, _event: object = None) -> None:
         self.app.page.update()
@@ -317,13 +346,17 @@ class VideoExportDialog:
                 color = normalize_hex_color(raw_color)
             except ValueError:
                 self.bg_color_field.error = "Use #RRGGBB."
-                errors.append("Background color: use a hex value such as #1B2430.")
+                errors.append("Background color: use a hex value such as #221E26.")
         if errors:
             set_form_error(self.error_text, " ".join(errors))
             self.app.page.update()
             return
 
         fmt = self.format_dropdown.value or "mp4"
+        try:
+            scale = int(self.scale_dropdown.value or self._default_scale)
+        except ValueError:
+            scale = self._default_scale
         try:
             options = video_export_service.validate_options(
                 video_export_service.VideoExportOptions(
@@ -332,6 +365,7 @@ class VideoExportDialog:
                     background=background,
                     background_color=color,
                     repeats=repeats,
+                    scale=scale,
                 )
             )
         except ProjectError as exc:
@@ -342,6 +376,9 @@ class VideoExportDialog:
         default_name = video_export_service.suggest_video_filename(
             self.character.name, self.animation.name, options.format
         )
+        if self.app.saves_need_bytes:
+            await self._export_as_download(options, default_name)
+            return
         path = await self.app.pick_save_file(
             dialog_title="Export animation video",
             file_name=default_name,
@@ -351,6 +388,7 @@ class VideoExportDialog:
                 if self.project.directory is not None
                 else None
             ),
+            on_error=self._show_picker_error,
         )
         if self._closed or not path:
             return
@@ -389,6 +427,71 @@ class VideoExportDialog:
         self._close()
         self.app.show_snack(f"Animation video exported to {saved}", kind="success")
 
+    def _show_picker_error(self, message: str) -> None:
+        if self._closed:
+            return
+        set_form_error(self.error_text, message)
+        self.app.page.update()
+
+    async def _export_as_download(
+        self, options: video_export_service.VideoExportOptions, file_name: str
+    ) -> None:
+        """Web/mobile path: encode first, then hand the bytes to the picker.
+
+        These clients cannot write to a local path, so the video is built in
+        memory and the browser saves it as a download.
+        """
+        self._progress_token += 1
+        token = self._progress_token
+        cancel_event = threading.Event()
+        self._cancel_event = cancel_event
+        self.progress_bar.value = 0
+        self.progress_label.value = "Preparing final frames… 0%"
+        self._set_busy(True)
+        self.app.page.update()
+        try:
+            result = await asyncio.to_thread(
+                video_export_service.build_video,
+                self.project,
+                self.character_id,
+                self.animation_id,
+                options=options,
+                progress=partial(self._progress_from_thread, token),
+                cancel_event=cancel_event,
+            )
+        except ProcessingCancelled:
+            self._finish(error=None, feedback="Video export cancelled; no file was written.")
+            return
+        except (ProjectError, ProcessingError, ValueError) as exc:
+            self._finish(error=str(exc))
+            return
+        except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Video export failed unexpectedly")
+            self._finish(error=f"Unexpected video export error: {exc}")
+            return
+        if self._closed:
+            return
+        failed: list[str] = []
+        await self.app.pick_save_file(
+            dialog_title="Export animation video",
+            file_name=file_name,
+            allowed_extensions=[options.format],
+            src_bytes=result.data,
+            on_error=failed.append,
+        )
+        if self._closed:
+            return
+        if failed:
+            self._finish(error=failed[0])
+            return
+        self._close()
+        self.app.show_snack(
+            f"Animation video ready: {file_name} "
+            f"({result.width * result.scale}×{result.height * result.scale}, "
+            f"{result.frame_count} frames)",
+            kind="success",
+        )
+
     # --------------------------------------------------------------- progress
 
     def _progress_from_thread(self, token: int, value: float) -> None:
@@ -401,6 +504,9 @@ class VideoExportDialog:
 
     async def _apply_progress(self, token: int, value: float) -> None:
         if self._closed or not self._busy or token != self._progress_token:
+            return
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            # Keep "Cancelling…" visible; late progress must not overwrite it.
             return
         clamped = max(0.0, min(1.0, value))
         self.progress_bar.value = clamped

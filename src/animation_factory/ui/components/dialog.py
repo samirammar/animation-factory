@@ -50,7 +50,10 @@ def dialog_shell(
         modal=True,
         scrollable=scrollable,
         bgcolor=COLORS.surface,
-        shape=ft.RoundedRectangleBorder(radius=14),
+        shape=ft.RoundedRectangleBorder(
+            radius=16, side=ft.BorderSide(1, COLORS.border_strong)
+        ),
+        barrier_color="#B3000000",
         title_padding=ft.Padding.only(left=24, right=24, top=22, bottom=6),
         content_padding=ft.Padding.only(left=24, right=24, top=8, bottom=8),
         actions_padding=ft.Padding.only(left=24, right=24, top=8, bottom=20),

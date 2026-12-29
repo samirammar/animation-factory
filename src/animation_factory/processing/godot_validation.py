@@ -908,7 +908,7 @@ def run_godot_headless_validation(
         try:
             shutil.copytree(export_root, temp_root, dirs_exist_ok=True)
             (temp_root / "project.godot").write_text(
-                '[application]\nconfig/name="Animation Factory Validation"\n'
+                '[application]\nconfig/name="Komaya Validation"\n'
                 'config/features=PackedStringArray("4.0")\n',
                 encoding="utf-8",
             )

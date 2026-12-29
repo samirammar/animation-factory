@@ -144,12 +144,12 @@ class FrameImportDialog:
             segments=[
                 ft.Segment(
                     value=MODE_SPRITE_SHEET,
-                    label="Sprite Sheet",
+                    label="Sprite sheet",
                     icon=ft.Icons.IMAGE_OUTLINED,
                 ),
                 ft.Segment(
                     value=MODE_INDIVIDUAL,
-                    label="Individual Images",
+                    label="Individual images",
                     icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
                 ),
             ],
@@ -180,7 +180,7 @@ class FrameImportDialog:
             expand=True,
         )
         self.choose_sheet_button = secondary_button(
-            "Choose Image…",
+            "Choose image…",
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             on_click=self._choose_sheet,
         )
@@ -188,19 +188,19 @@ class FrameImportDialog:
             label="Detection method",
             value=STRATEGY_GRID,
             options=[
-                ft.DropdownOption(key=STRATEGY_GRID, text="Grid (auto + manual overrides)"),
+                ft.DropdownOption(key=STRATEGY_GRID, text="Grid (detected, adjustable)"),
                 ft.DropdownOption(key=STRATEGY_COMPONENTS, text="Connected components"),
                 ft.DropdownOption(key=STRATEGY_MANUAL, text="Manual regions"),
             ],
             on_select=self._on_strategy_select,
         )
         self.auto_detect_button = secondary_button(
-            "Auto-detect Grid",
+            "Auto-detect grid",
             icon=ft.Icons.AUTO_FIX_HIGH_OUTLINED,
             on_click=self._on_auto_detect_clicked,
         )
         self.update_preview_button = secondary_button(
-            "Update Preview",
+            "Update preview",
             icon=ft.Icons.REFRESH,
             on_click=self._on_update_preview_clicked,
         )
@@ -346,17 +346,17 @@ class FrameImportDialog:
 
         # -------------------------------------------------- individual controls
         self.add_images_button = secondary_button(
-            "Add Images…",
+            "Add images…",
             icon=ft.Icons.ADD,
             on_click=self._add_images_picker,
         )
         self.add_folder_button = secondary_button(
-            "Add Folder…",
+            "Add folder…",
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             on_click=self._add_folder_picker,
         )
         self.clear_images_button = ghost_button(
-            "Clear List",
+            "Clear list",
             on_click=self._clear_individual,
         )
         self.individual_list_host = ft.Container(
@@ -456,7 +456,7 @@ class FrameImportDialog:
 
         self.close_button = ghost_button("Cancel", on_click=self._close)
         self.accept_button = primary_button(
-            "Accept Frames",
+            "Accept frames",
             icon=ft.Icons.CHECK,
             on_click=self._accept,
             disabled=True,
@@ -501,7 +501,7 @@ class FrameImportDialog:
         )
         self.dialog = dialog_shell(
             icon=ft.Icons.FILE_UPLOAD_OUTLINED,
-            title="Import Frames",
+            title="Import frames",
             subtitle="Extract frames from a sprite sheet or individual images.",
             width=900,
             scrollable=False,
@@ -589,8 +589,9 @@ class FrameImportDialog:
             self.existing_frames_note.value = ""
         elif animation.frames:
             self.existing_frames_note.value = (
-                f"{len(animation.frames)} existing frame(s) will be kept; imported frames are "
-                "appended in order."
+                f"The existing {len(animation.frames)} "
+                f"{'frame stays' if len(animation.frames) == 1 else 'frames stay'}; "
+                "imported frames are added after them."
             )
         else:
             self.existing_frames_note.value = (
@@ -698,7 +699,7 @@ class FrameImportDialog:
             staged = await self._ensure_staged(key, paths)
             source = staged.sources[0]
             self.sheet_info.value = (
-                f"{source.original_path.name} · {source.info.width}×{source.info.height} px"
+                f"{source.original_path.name}, {source.info.width}×{source.info.height} px"
             )
             self._cancel_event = threading.Event()
             cancel_event = self._cancel_event
@@ -826,7 +827,7 @@ class FrameImportDialog:
 
         if rejected:
             self.app.show_snack(
-                f"Skipped {len(rejected)} file(s): {rejected[0]}",
+                f"Skipped {len(rejected)} {'file' if len(rejected) == 1 else 'files'}: {rejected[0]}",
                 kind="warning",
             )
         if valid:
@@ -909,7 +910,7 @@ class FrameImportDialog:
                                     overflow=ft.TextOverflow.ELLIPSIS,
                                 ),
                                 ft.Text(
-                                    f"{entry.info.width}×{entry.info.height} · {entry.info.format}",
+                                    f"{entry.info.width}×{entry.info.height} {entry.info.format}",
                                     size=10,
                                     color=COLORS.text_dim,
                                 ),
@@ -1009,7 +1010,7 @@ class FrameImportDialog:
                 source = staged.sources[0]
                 info = source.info
                 self.sheet_info.value = (
-                    f"{source.original_path.name} · {info.width}×{info.height} px"
+                    f"{source.original_path.name}, {info.width}×{info.height} px"
                 )
                 if strategy == STRATEGY_GRID:
                     _spec, regions = self._read_grid_spec(info.width, info.height)
@@ -1181,7 +1182,7 @@ class FrameImportDialog:
     def _reset_preview(self, placeholder: str) -> None:
         self._plan = None
         self.accept_button.disabled = True
-        self.accept_button.content = "Accept Frames"
+        self.accept_button.content = "Accept frames"
         self.preview_summary.controls = []
         self.preview_note.visible = False
         self.preview_host.content = self._placeholder(placeholder)

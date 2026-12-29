@@ -1,6 +1,10 @@
-# Animation Factory
+<p align="center"><img src="packaging/icons/animation-factory.png" width="96" alt="Komaya mark"></p>
 
-Desktop production tool for turning AI-generated character art into game-ready 2D
+# Komaya
+
+*コマ屋, "the frame shop". Frames in, Godot out.*
+
+Komaya (formerly Animation Factory) is a desktop production tool for turning AI-generated character art into game-ready 2D
 animation assets for **Godot Engine 4**.
 
 Built with Python, Flet, Pillow, OpenCV, NumPy, and Pydantic. Dependencies and
@@ -12,7 +16,8 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ### Milestone 1 — Foundation
 
-- Flet desktop application with a dark production-tool interface and a
+- Flet desktop application with a dark production-tool interface (see
+  [docs/brand.md](docs/brand.md) and [docs/design.md](docs/design.md)) and a
   7-section navigation shell (Dashboard, Characters, Animation Studio, Frame
   Editor, Sprite Sheet Generator, Godot Export, Settings).
 - Multi-project support: create, open, save, duplicate, and import projects.
@@ -99,7 +104,17 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   pivot override, and reserved processed/approved paths). Schema v1 projects are
   migrated automatically on open (metadata backfilled from the extracted
   manifest when present) and re-saved as v2.
-- **Animation Studio**:
+- **Animation Studio** (screening-room layout):
+  - a dark stage where the frame's real canvas shows as a lit card, with a
+    floating transport (first/previous/play-pause/next/last, big frame
+    counter, time position, preview FPS, loop toggle);
+  - an exposure-sheet timeline below the stage: one cell per playback step in
+    playback order (ping-pong return steps faded), each labelled with its
+    start time in ms, ending at the loop point with the total cycle time; an
+    amber playhead follows playback, and dragging across the strip scrubs;
+  - an inspector with frame-rate presets (12/18/24/30 and the saved rate),
+    segmented speed, zoom, background, and onion-skin controls, guide chips,
+    and a keycap shortcut legend;
   - real-time preview of the final export-equivalent frames (fresh stage outputs
     when available, otherwise an in-memory live preview of the current
     processing settings with a clear badge);
@@ -108,11 +123,27 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
     animation's playback direction (forward, reverse, ping-pong);
   - transparent checkerboard or solid background colour, zoom (50%–300%), grid
     overlay, and frame counter;
+  - **pixel-perfect scaling** (whole-number nearest-neighbour enlargement, on
+    by default for frames up to 256 px) so sprites are not blurred, with a
+    per-pixel grid when pixels are large enough;
+  - **onion skin** (off / 1 / 2 frames each side): earlier frames ghosted in
+    red, later frames in green, wrapping at the loop seam for looping
+    animations;
+  - **ground line** at the lowest opaque row across all frames, to spot foot
+    sliding, bobbing, and floating or sinking frames;
+  - timeline timing: seconds per cycle and milliseconds per frame at the
+    current preview rate;
+  - keyboard shortcuts: Space/K play-pause, ←/→ (or J/L, `,`/`.`) step,
+    Shift+←/→ step 10, Home/End first/last, O onion skin, G ground line,
+    P pixel-perfect (ignored while typing or when a dialog is open);
   - deterministic time-based `PreviewController` (no drift, non-overlapping
     timer updates) with per-animation preferences preserved for the session;
   - character/animation selectors for previewing animations independently;
   - **Export Video** button that saves the final frames as a review video:
-    MP4 (OpenCV `mp4v`) or animated GIF, configurable FPS, repeat cycles,
+    MP4 (H.264 where the OpenCV build supports it, otherwise `mp4v`; odd
+    frame sizes are padded, never cropped) or animated GIF (exact frame timing
+    and one shared palette, so no colour flicker), whole-number **scale**
+    (1×–8×, suggested from the frame size), configurable FPS, repeat cycles,
     checkerboard or solid background colour, saved-frame playback direction
     and loop semantics, progress with cancellation, and a destination chosen
     in the save dialog.
@@ -329,7 +360,8 @@ and only needed when AI background removal is selected.
    animations of the character with their saved profiles.
 9. Open **Animation Studio** to preview the processed animation: step frames,
    play/pause/stop, adjust preview FPS/speed/loop, pick checkerboard or solid
-   background, zoom, toggle the grid, and click timeline frames. **Export
+   background, zoom, toggle the grid, pixel-perfect scaling, onion skin, and
+   ground line, and click timeline frames (see the keyboard shortcuts above). **Export
    Video** saves an MP4 or animated GIF of the final frames for review (choose
    format, FPS, repeat cycles, and background in the dialog). Preview
    preferences persist per animation for the session.
@@ -366,6 +398,18 @@ and only needed when AI background removal is selected.
     ```
     See [`packaging/README.md`](packaging/README.md); the bundle is
     self-contained and runs without a repository checkout.
+
+## Generate a clip
+
+Open **New clip** in the sidebar, pick a character, write one line per pose
+and press **Generate frames**. Komaya draws, cleans up and checks the frames,
+then opens the clip for review. The same clip can be rebuilt from the
+terminal:
+
+`uv run komaya build RECIPE.json --project DIR` generates, processes, checks
+and exports one clip in a single run, redrawing frames that fail the check.
+Generation uses the route set in **Settings**, **Image generation**. See
+[docs/recipes.md](docs/recipes.md) for the recipe format.
 
 ## Data layout
 

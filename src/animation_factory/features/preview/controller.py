@@ -70,6 +70,20 @@ class PreviewController:
         return self._current_frame
 
     @property
+    def position(self) -> int:
+        """Index of the visible step within :attr:`sequence`.
+
+        Differs from :attr:`current_frame` for ping-pong playback, where a
+        frame appears twice per cycle (once going forth, once coming back).
+        """
+        if not self._sequence:
+            return 0
+        step = int(math.floor(self._cursor))
+        if self._loop:
+            return step % len(self._sequence)
+        return max(0, min(len(self._sequence) - 1, step))
+
+    @property
     def is_playing(self) -> bool:
         return self._anchor_time is not None
 
@@ -221,6 +235,25 @@ class PreviewController:
         self._finished = False
         return clamped
 
+    def set_step(self, step: int, *, now: float | None = None) -> int:
+        """Show the frame at playback step ``step`` (scrubbing the timeline).
+
+        Unlike :meth:`set_current_frame`, this keeps the exact position for
+        frames that appear twice in a ping-pong cycle.
+        """
+        if not self._sequence:
+            return 0
+        if self._anchor_time is not None and now is not None:
+            self.pause(now)
+        elif self._anchor_time is not None:
+            self._anchor_time = None
+        clamped = max(0, min(len(self._sequence) - 1, int(step)))
+        self._current_frame = self._sequence[clamped]
+        self._cursor = float(clamped)
+        self._anchor_cursor = self._cursor
+        self._finished = False
+        return self._current_frame
+
     def configure(
         self,
         *,
@@ -284,4 +317,80 @@ class PreviewController:
             self._anchor_time = now
 
 
-__all__ = ["PreviewController"]
+# ------------------------------------------------------------ pure helpers
+
+
+ONION_OPACITY = (0.42, 0.22)
+
+
+def onion_neighbours(
+    index: int, frame_count: int, *, depth: int, loop: bool
+) -> list[tuple[int, int, float]]:
+    """Frames to ghost around ``index`` as ``(frame, offset, opacity)``.
+
+    ``offset`` is negative for earlier frames and positive for later ones.
+    Looping animations wrap around (frame 1's previous frame is the last one,
+    which is exactly what a player sees at the loop seam); play-once
+    animations simply have no ghost past either end. Farthest ghosts come
+    first so the nearest neighbours are drawn on top.
+    """
+    if frame_count < 2 or depth < 1:
+        return []
+    depth = min(depth, len(ONION_OPACITY))
+    result: list[tuple[int, int, float]] = []
+    seen: set[int] = {index}
+    for distance in range(depth, 0, -1):
+        opacity = ONION_OPACITY[distance - 1]
+        for offset in (-distance, distance):
+            target = index + offset
+            if loop:
+                target %= frame_count
+            elif not 0 <= target < frame_count:
+                continue
+            if target in seen:
+                continue
+            seen.add(target)
+            result.append((target, offset, opacity))
+    return result
+
+
+SHORTCUTS: dict[str, str] = {
+    " ": "toggle_play",
+    "K": "toggle_play",
+    "Arrow Left": "previous",
+    ",": "previous",
+    "J": "previous",
+    "Arrow Right": "next",
+    ".": "next",
+    "L": "next",
+    "Home": "first",
+    "End": "last",
+    "O": "onion",
+    "G": "ground",
+    "P": "pixel",
+}
+"""Studio keyboard shortcuts (Flet key names) mapped to view actions."""
+
+
+def shortcut_action(
+    key: str,
+    *,
+    shift: bool = False,
+    ctrl: bool = False,
+    alt: bool = False,
+    meta: bool = False,
+) -> str | None:
+    """Return the Studio action bound to ``key``, ignoring modified chords.
+
+    Chords with Ctrl/Alt/Cmd belong to the app or the OS (copy, quit, …), so
+    they never trigger playback actions.
+    """
+    if ctrl or alt or meta:
+        return None
+    name = str(key)
+    if len(name) == 1:
+        name = name.upper()
+    return SHORTCUTS.get(name)
+
+
+__all__ = ["PreviewController", "SHORTCUTS", "onion_neighbours", "shortcut_action"]

@@ -1,4 +1,9 @@
-"""Quality Control section: run checks, review potential issues, approve manually."""
+"""Quality Control section: run checks, review potential issues, approve manually.
+
+Laid out as a review screen: a verdict readout for the selected animation,
+then a calm list of potential issues grouped by severity, with the review
+(approval) controls and thresholds in the inspector rail on the right.
+"""
 
 from __future__ import annotations
 
@@ -18,22 +23,25 @@ from ...core.models import (
     QualityIssue,
     QualityReport,
     QualitySeverity,
+    QualityThresholds,
 )
 from ...core.project_manager import ProjectError
 from ...core.quality_service import QualityState
 from ...processing.errors import ProcessingCancelled, ProcessingError
 from ...processing.quality import check_explanation, check_label
 from ...ui.components.primitives import (
-    badge,
+    big_number,
     card,
-    card_header,
     compact_text_button,
+    divider,
     empty_state,
     form_error_text,
     icon_chip,
+    inspector,
     page_header,
     primary_button,
     secondary_button,
+    section,
     set_form_error,
     styled_dropdown,
     styled_text_field,
@@ -57,21 +65,81 @@ _SEVERITY_STYLE: dict[QualitySeverity, tuple[ft.IconData, str, str]] = {
     QualitySeverity.WARNING: (ft.Icons.WARNING_AMBER, COLORS.warning, COLORS.warning_soft),
     QualitySeverity.INFO: (ft.Icons.INFO_OUTLINE, COLORS.info, COLORS.info_soft),
 }
+# (singular, plural) group titles per severity.
+_SEVERITY_NOUN: dict[QualitySeverity, tuple[str, str]] = {
+    QualitySeverity.ERROR: ("error", "errors"),
+    QualitySeverity.WARNING: ("warning", "warnings"),
+    QualitySeverity.INFO: ("note", "notes"),
+}
+_SEVERITY_HINT: dict[QualitySeverity, str] = {
+    QualitySeverity.ERROR: "Fix these before approving.",
+    QualitySeverity.WARNING: "May be intentional; review each one in context.",
+    QualitySeverity.INFO: "For your information only.",
+}
+def _tint(color: str, alpha: int) -> str:
+    """Return a ``#AARRGGBB`` version of a ``#RRGGBB`` theme colour."""
+    return f"#{alpha:02X}{color.lstrip('#')[-6:]}"
+
+
 _STATE_STYLE: dict[QualityState, tuple[str, str]] = {
     QualityState.UNREVIEWED: (COLORS.text_muted, COLORS.surface_alt),
     QualityState.STALE: (COLORS.warning, COLORS.warning_soft),
     QualityState.ERRORS: (COLORS.error, COLORS.error_soft),
     QualityState.APPROVED: (COLORS.success, COLORS.success_soft),
     QualityState.WARNINGS: (COLORS.warning, COLORS.warning_soft),
-    QualityState.CLEAN: (COLORS.info, COLORS.info_soft),
+    QualityState.CLEAN: (COLORS.success, COLORS.success_soft),
 }
+# Verdict readout: icon, headline, explanation.
+_VERDICT: dict[QualityState, tuple[ft.IconData, str, str]] = {
+    QualityState.UNREVIEWED: (
+        ft.Icons.FACT_CHECK_OUTLINED,
+        "Not reviewed yet",
+        "Run checks to look over the final frames for potential issues.",
+    ),
+    QualityState.STALE: (
+        ft.Icons.UPDATE,
+        "Report out of date",
+        "Frames, processing settings, or thresholds changed since these checks ran. "
+        "Run checks again before approving.",
+    ),
+    QualityState.ERRORS: (
+        ft.Icons.ERROR_OUTLINE,
+        "Errors to fix",
+        "Some frames may be missing, unreadable, or the wrong size. Approval stays "
+        "locked until these are resolved.",
+    ),
+    QualityState.APPROVED: (
+        ft.Icons.VERIFIED,
+        "Approved",
+        "You reviewed these frames and approved them.",
+    ),
+    QualityState.WARNINGS: (
+        ft.Icons.WARNING_AMBER,
+        "Warnings to review",
+        "Look at each flagged frame. If it is fine, approve with a short note.",
+    ),
+    QualityState.CLEAN: (
+        ft.Icons.CHECK_CIRCLE_OUTLINE,
+        "No potential issues found",
+        "Watch the animation once yourself, then approve it.",
+    ),
+}
+_GUIDANCE = (
+    "Checks point out possible problems for you to review. They cannot confirm "
+    "that an animation is right or wrong."
+)
+_CHECKS_COVERED = (
+    "Missing files, empty frames, duplicates, canvas size, edge and interior "
+    "transparency, position drift, scale and bounding-box changes, and sudden "
+    "jumps between frames."
+)
 
 
 def _format_timestamp(value: datetime | None) -> str:
     if value is None:
         return ""
     local = value.astimezone() if value.tzinfo is not None else value
-    return local.strftime("%Y-%m-%d %H:%M")
+    return f"{local.day} {local:%b %Y}, {local:%H:%M}"
 
 
 def _format_metric(value: float | int | str | None) -> str:
@@ -88,6 +156,70 @@ def _format_metric(value: float | int | str | None) -> str:
             return f"{value:.2f}".rstrip("0").rstrip(".")
         return f"{value:.4f}".rstrip("0").rstrip(".")
     return str(value)
+
+
+def _percent(value: float | int | str | None, digits: int = 1) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        text = f"{float(value) * 100:.{digits}f}".rstrip("0").rstrip(".")
+        return f"{text}%"
+    return _format_metric(value)
+
+
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return f"{count} {singular if count == 1 else (plural or singular + 's')}"
+
+
+def describe_measurement(issue: QualityIssue) -> str:
+    """Measured value vs threshold in plain words ('' when not applicable)."""
+    measured = issue.measured_value
+    limit = issue.threshold
+    if measured is None and limit is None:
+        return ""
+    check = issue.check
+    if check in {"empty_frame", "near_empty_frame"}:
+        return f"{_percent(measured, 2)} of pixels visible, expected at least {_percent(limit, 2)}"
+    if check == "incorrect_dimensions":
+        return f"Canvas is {measured} px, expected {limit} px"
+    if check == "edge_touch":
+        return f"Content is {_format_metric(measured)} px from the edge, margin is {_format_metric(limit)} px"
+    if check == "interior_transparency":
+        return f"{_percent(measured)} of the content box is transparent, limit is {_percent(limit)}"
+    if check == "duplicate_frame":
+        return "Pixel-identical to an earlier frame"
+    if check == "near_duplicate_frame":
+        return (
+            f"Hash distance {_format_metric(measured)}, flagged at "
+            f"{_format_metric(limit)} or less"
+        )
+    if check == "position_drift":
+        return f"Drifts {_format_metric(measured)} px from the median, limit is {_format_metric(limit)} px"
+    if check in {"scale_difference", "bbox_variation"}:
+        return f"Differs {_percent(measured, 0)} from the median, allowed {limit}"
+    if check == "animation_discontinuity":
+        return (
+            f"Change from the previous frame is {_format_metric(measured)}, "
+            f"flagged above {_format_metric(limit)}"
+        )
+    return f"Measured {_format_metric(measured)}, threshold {_format_metric(limit)}"
+
+
+def _threshold_rows(thresholds: QualityThresholds) -> list[tuple[str, str]]:
+    return [
+        ("Visible pixels", f"at least {_percent(thresholds.min_opaque_ratio)}"),
+        ("Position drift", f"up to {thresholds.position_drift_px:g} px"),
+        (
+            "Scale change",
+            f"height {_percent(thresholds.scale_height_tolerance, 0)}, "
+            f"area {_percent(thresholds.scale_area_tolerance, 0)}",
+        ),
+        (
+            "Bounding box",
+            f"width {_percent(thresholds.bbox_variation_tolerance, 0)}, "
+            f"aspect {_percent(thresholds.bbox_aspect_tolerance, 0)}",
+        ),
+        ("Near-duplicates", f"hash distance {thresholds.duplicate_max_hash_distance} or less"),
+        ("Edge margin", f"{thresholds.edge_touch_margin_px} px"),
+    ]
 
 
 class QualityControlView:
@@ -107,10 +239,9 @@ class QualityControlView:
         self._approval_note: ft.TextField | None = None
         self._approval_button: ft.Control | None = None
 
-        self._banner_host = ft.Container(visible=False)
-        self._content_host = ft.Container()
+        self._content_host = ft.Container(expand=True)
         self._error_text = form_error_text()
-        self._feedback_text = ft.Text("", size=12, color=COLORS.info, visible=False)
+        self._feedback_text = ft.Text("", size=12, color=COLORS.text_muted, visible=False)
         self._progress_bar = ft.ProgressBar(
             value=0, color=COLORS.accent, bgcolor=COLORS.surface_alt
         )
@@ -189,7 +320,7 @@ class QualityControlView:
             options=[
                 ft.DropdownOption(
                     key=item.id,
-                    text=f"{item.name} · {len(item.frames)} frame{'s' if len(item.frames) != 1 else ''}",
+                    text=f"{item.name} ({_plural(len(item.frames), 'frame')})",
                 )
                 for item in character.animations
             ],
@@ -197,49 +328,20 @@ class QualityControlView:
             expand=True,
             hint_text="No animations yet",
         )
-        meta: list[ft.Control] = []
-        if animation is not None and project is not None:
-            state, color, bgcolor = self._state_style(
-                project, character.id, animation.id
-            )
-            thresholds = project.quality_thresholds
-            meta = [
-                badge(state.label, color=color, bgcolor=bgcolor),
-                badge(
-                    f"Opaque ≥ {thresholds.min_opaque_ratio:.1%} · drift ≤ {thresholds.position_drift_px:g}px",
-                    color=COLORS.text_muted,
-                    bgcolor=COLORS.surface_alt,
-                ),
-            ]
-            if animation.quality_report is not None:
-                report = animation.quality_report
-                meta.append(
-                    badge(
-                        f"Report: {report.error_count}E / {report.warning_count}W",
-                        color=COLORS.text_muted,
-                        bgcolor=COLORS.surface_alt,
-                    )
-                )
-        return card(
-            ft.Column(
-                controls=[
-                    ft.Row(controls=[self.char_dropdown, self.anim_dropdown], spacing=10),
-                    ft.Row(controls=meta, spacing=6) if meta else ft.Container(height=0),
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=14,
+        return ft.Row(
+            controls=[
+                ft.Container(content=self.char_dropdown, width=240),
+                ft.Container(content=self.anim_dropdown, width=300),
+            ],
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     # ------------------------------------------------------------------- build
 
     def build(self) -> ft.Control:
         project = self.project
-        subtitle = (
-            "Automated checks flag potential issues for manual review. They identify "
-            "possible problems only and do not guarantee animation quality."
-        )
+        subtitle = "Review each animation's final frames for potential issues, then approve it by hand."
         if project is None:
             return ft.Column(
                 controls=[
@@ -251,12 +353,12 @@ class QualityControlView:
                             message="Create or open a project to run quality checks.",
                             actions=[
                                 primary_button(
-                                    "New Project",
+                                    "New project",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_project,
                                 ),
                                 secondary_button(
-                                    "Open Project",
+                                    "Open project",
                                     icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                                     on_click=self.app.request_open_project,
                                 ),
@@ -280,12 +382,12 @@ class QualityControlView:
                             message="Create a character and import frames before running quality checks.",
                             actions=[
                                 primary_button(
-                                    "New Character",
+                                    "New character",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_character,
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -314,14 +416,14 @@ class QualityControlView:
                             message="Create an animation and import frames to run quality checks.",
                             actions=[
                                 primary_button(
-                                    "New Animation",
+                                    "New animation",
                                     icon=ft.Icons.ADD,
                                     on_click=partial(
                                         self.app.request_new_animation, character.id
                                     ),
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -341,81 +443,37 @@ class QualityControlView:
             else False
         )
         self.run_button = primary_button(
-            "Re-run Checks" if report is not None else "Run Checks",
+            "Run checks again" if report is not None else "Run checks",
             icon=ft.Icons.PLAY_ARROW,
             on_click=self._on_run_checks,
         )
         self.thresholds_button = secondary_button(
-            "Thresholds",
+            "Edit thresholds",
             icon=ft.Icons.TUNE,
             on_click=self._on_edit_thresholds,
-            tooltip="Edit project-level quality check thresholds",
+            tooltip="Change the project-wide limits the checks use",
         )
         header_actions: list[ft.Control] = []
         self.export_button: ft.Control | None = None
         if report is not None:
             self.export_button = secondary_button(
-                "Export Report",
+                "Export report",
                 icon=ft.Icons.DOWNLOAD_OUTLINED,
                 on_click=self._on_export_report,
                 tooltip="Save this quality report as a Markdown file",
             )
             header_actions.append(self.export_button)
-        header_actions.extend([self.thresholds_button, self.run_button])
-        header = page_header(
-            "Quality Control",
-            subtitle,
-            actions=header_actions,
-        )
+        # Before the first run the verdict panel carries the only Run button.
+        if report is not None:
+            header_actions.append(self.run_button)
+        header = page_header("Quality Control", subtitle, actions=header_actions)
         self._base_controls = [
             self.char_dropdown,
             self.anim_dropdown,
             *([self.export_button] if self.export_button is not None else []),
             self.thresholds_button,
-            self.run_button,
+            *([self.run_button] if report is not None else []),
         ]
-
-        if report is not None and not current:
-            self._banner_host.content = card(
-                ft.Row(
-                    controls=[
-                        icon_chip(
-                            ft.Icons.WARNING_AMBER,
-                            color=COLORS.warning,
-                            bgcolor=COLORS.warning_soft,
-                            size=36,
-                        ),
-                        ft.Column(
-                            controls=[
-                                ft.Text(
-                                    "Quality report is out of date",
-                                    size=13,
-                                    weight=ft.FontWeight.W_600,
-                                    color=COLORS.text,
-                                ),
-                                ft.Text(
-                                    "Frames, processing settings, or quality thresholds changed "
-                                    "since this report was generated. Re-run checks to refresh it "
-                                    "before approving.",
-                                    size=12,
-                                    color=COLORS.text_muted,
-                                ),
-                            ],
-                            spacing=2,
-                            tight=True,
-                            expand=True,
-                        ),
-                    ],
-                    spacing=12,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                padding=14,
-                bgcolor=COLORS.warning_soft,
-            )
-            self._banner_host.visible = True
-        else:
-            self._banner_host.visible = False
-            self._banner_host.content = None
 
         if report is None:
             self._content_host.content = self._build_empty_report(character, animation)
@@ -423,17 +481,21 @@ class QualityControlView:
             self._content_host.content = self._build_report_content(
                 character, animation, report, current
             )
+        rail = self._build_inspector(report, current)
 
         self._set_busy_controls()
         return ft.Column(
             controls=[
                 header,
                 selectors,
-                self._banner_host,
                 self._progress_row,
                 self._error_text,
                 self._feedback_text,
-                self._content_host,
+                ft.Row(
+                    controls=[self._content_host, rail],
+                    spacing=16,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
             ],
             spacing=14,
             tight=True,
@@ -459,11 +521,83 @@ class QualityControlView:
 
     # -------------------------------------------------------------- report UI
 
+    def _build_verdict(
+        self,
+        state: QualityState,
+        *,
+        detail: str,
+        readouts: list[ft.Control] | None = None,
+        footer: list[ft.Control] | None = None,
+    ) -> ft.Control:
+        """Verdict readout: status icon + headline in the status colour."""
+        color, soft = _STATE_STYLE[state]
+        icon, headline, _explanation = _VERDICT[state]
+        headline_row = ft.Row(
+            controls=[
+                icon_chip(icon, color=color, bgcolor=soft, size=52, icon_size=28),
+                ft.Column(
+                    controls=[
+                        ft.Text(headline, size=24, weight=ft.FontWeight.W_600, color=color),
+                        ft.Text(detail, size=13, color=COLORS.text_muted),
+                    ],
+                    spacing=2,
+                    tight=True,
+                    expand=True,
+                ),
+            ],
+            spacing=16,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        controls: list[ft.Control] = [headline_row]
+        if readouts:
+            controls.append(
+                ft.Container(
+                    content=ft.Row(controls=readouts, spacing=40),
+                    padding=ft.Padding.only(left=68, top=4),
+                )
+            )
+        if footer:
+            controls.extend(footer)
+        return ft.Container(
+            content=ft.Column(controls=controls, spacing=14, tight=True),
+            bgcolor=COLORS.surface,
+            # Flutter cannot round a border whose sides differ, so the status
+            # shows as a uniform tinted edge instead of a thick left rule.
+            border=ft.Border.all(1, _tint(color, 0x55)),
+            border_radius=14,
+            padding=ft.Padding.only(left=22, right=22, top=20, bottom=20),
+        )
+
+    @staticmethod
+    def _readout(value: int, label: str, color: str) -> ft.Control:
+        active = value > 0
+        return ft.Column(
+            controls=[
+                big_number(value, size=34),
+                ft.Row(
+                    controls=[
+                        ft.Container(
+                            width=7,
+                            height=7,
+                            border_radius=99,
+                            bgcolor=color if active else COLORS.border_strong,
+                        ),
+                        ft.Text(label, size=12, color=COLORS.text_muted),
+                    ],
+                    spacing=6,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ],
+            spacing=0,
+            tight=True,
+        )
+
     def _build_empty_report(
         self, character: Character, animation: Animation
     ) -> ft.Control:
         self._empty_run_button = primary_button(
-            "Run Quality Checks",
+            "Run checks",
             icon=ft.Icons.PLAY_ARROW,
             on_click=self._on_run_checks,
         )
@@ -474,12 +608,12 @@ class QualityControlView:
                     icon=ft.Icons.VIEW_MODULE_OUTLINED,
                     title="No frames in this animation",
                     message=(
-                        f"'{animation.name}' has no frames. Run checks to report missing "
-                        "frames, or import frames first."
+                        f"'{animation.name}' has no frames. Import frames first, or run "
+                        "checks to record that frames are missing."
                     ),
                     actions=[
                         primary_button(
-                            "Import Frames",
+                            "Import frames",
                             icon=ft.Icons.FILE_UPLOAD_OUTLINED,
                             on_click=partial(
                                 self.app.request_import_frames,
@@ -488,7 +622,7 @@ class QualityControlView:
                             ),
                         ),
                         secondary_button(
-                            "Go to Characters",
+                            "Go to characters",
                             icon=ft.Icons.GROUPS_OUTLINED,
                             on_click=self._go_characters,
                         ),
@@ -497,37 +631,26 @@ class QualityControlView:
                 ),
                 padding=24,
             )
-        return card(
-            ft.Column(
-                controls=[
-                    empty_state(
-                        icon=ft.Icons.FACT_CHECK_OUTLINED,
-                        title="No quality report yet",
-                        message=(
-                            "Run quality checks to scan the final processed frames for "
-                            "potential problems. Results are guidance for manual review, "
-                            "not a guarantee."
-                        ),
-                        actions=[self._empty_run_button],
-                        compact=True,
-                    ),
-                    ft.Row(
-                        controls=[
-                            ft.Text(
-                                "Checks include: missing files, empty frames, duplicates, "
-                                "dimensions, edge/interior transparency, position drift, "
-                                "scale and bounding-box changes, and animation discontinuities.",
-                                size=11,
-                                color=COLORS.text_dim,
-                            )
-                        ],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                    ),
-                ],
-                spacing=2,
-                tight=True,
-            ),
-            padding=20,
+        frames = _plural(len(animation.frames), "frame")
+        return ft.Column(
+            controls=[
+                self._build_verdict(
+                    QualityState.UNREVIEWED,
+                    detail=f"{animation.name} has {frames} ready to check.",
+                    footer=[
+                        ft.Container(
+                            content=ft.Row(controls=[self._empty_run_button]),
+                            padding=ft.Padding.only(left=68),
+                        )
+                    ],
+                ),
+                card(
+                    section("What gets checked", ft.Text(_CHECKS_COVERED, size=12, color=COLORS.text_muted)),
+                    padding=18,
+                ),
+            ],
+            spacing=14,
+            tight=True,
         )
 
     def _build_report_content(
@@ -537,229 +660,285 @@ class QualityControlView:
         report: QualityReport,
         current: bool,
     ) -> ft.Control:
-        state, state_color, state_bg = self._state_style(
+        state, _color, _soft = self._state_style(
             self.project, character.id, animation.id
         )
-        counts = [
-            badge(
-                f"{report.error_count} error{'s' if report.error_count != 1 else ''}",
-                color=COLORS.error if report.error_count else COLORS.text_muted,
-                bgcolor=COLORS.error_soft if report.error_count else COLORS.surface_alt,
+        detail = _VERDICT[state][2]
+        if state is QualityState.APPROVED:
+            detail = f"You approved these frames on {_format_timestamp(report.approved_at)}."
+        readouts = [
+            self._readout(report.error_count, "errors" if report.error_count != 1 else "error", COLORS.error),
+            self._readout(
+                report.warning_count,
+                "warnings" if report.warning_count != 1 else "warning",
+                COLORS.warning,
             ),
-            badge(
-                f"{report.warning_count} warning{'s' if report.warning_count != 1 else ''}",
-                color=COLORS.warning if report.warning_count else COLORS.text_muted,
-                bgcolor=COLORS.warning_soft if report.warning_count else COLORS.surface_alt,
-            ),
-            badge(
-                f"{report.info_count} info",
-                color=COLORS.info if report.info_count else COLORS.text_muted,
-                bgcolor=COLORS.info_soft if report.info_count else COLORS.surface_alt,
-            ),
-            badge(
-                f"{report.frame_count} frame{'s' if report.frame_count != 1 else ''}",
-                color=COLORS.text_muted,
-                bgcolor=COLORS.surface_alt,
-            ),
+            self._readout(report.info_count, "notes" if report.info_count != 1 else "note", COLORS.info),
+            self._readout(report.frame_count, "frames checked" if report.frame_count != 1 else "frame checked", COLORS.text_muted),
         ]
-        summary_lines: list[ft.Control] = [
-            ft.Row(
-                controls=[
-                    badge(state.label, color=state_color, bgcolor=state_bg),
-                    *counts,
-                ],
-                spacing=6,
-            ),
+        footer: list[ft.Control] = []
+        footer_lines: list[ft.Control] = [
             ft.Text(
-                f"Generated {_format_timestamp(report.generated_at)}"
-                + (" · showing previous results (outdated)" if not current else ""),
-                size=11,
-                color=COLORS.text_muted,
-            ),
-        ]
-        if report.approved and current:
-            approval_text = (
-                f"Manually approved {_format_timestamp(report.approved_at)}"
-            )
-            if report.approval_note:
-                approval_text += f" · Note: {report.approval_note}"
-            summary_lines.append(
-                ft.Text(approval_text, size=12, color=COLORS.success)
-            )
-        elif report.approved and not current:
-            summary_lines.append(
-                ft.Text(
-                    "Approval is out of date because the animation changed; re-run checks and review again.",
-                    size=12,
-                    color=COLORS.warning,
-                )
-            )
-        if report.has_errors:
-            summary_lines.append(
-                ft.Text(
-                    "Error-level issues are present and must be resolved before manual approval.",
-                    size=12,
-                    color=COLORS.error,
-                )
-            )
-        summary_lines.append(
-            ft.Text(
-                "Results identify potential issues for manual review only — they are not a "
-                "guarantee that the animation is correct or incorrect.",
-                size=11,
+                f"Checked {_format_timestamp(report.generated_at)}"
+                + ("" if current else ". Showing the previous results."),
+                size=12,
                 color=COLORS.text_dim,
             )
-        )
-
-        controls: list[ft.Control] = [
-            card(
-                ft.Column(controls=summary_lines, spacing=8, tight=True),
-                padding=16,
-            )
         ]
+        if report.approved and current and report.approval_note:
+            footer_lines.insert(
+                0,
+                ft.Text(
+                    f"Your note: {report.approval_note}",
+                    size=12,
+                    color=COLORS.text,
+                    italic=True,
+                ),
+            )
+        elif report.approved and not current:
+            footer_lines.insert(
+                0,
+                ft.Text(
+                    "The earlier approval no longer applies because the animation changed.",
+                    size=12,
+                    color=COLORS.warning,
+                ),
+            )
+        footer.append(
+            ft.Container(
+                content=ft.Column(controls=footer_lines, spacing=4, tight=True),
+                padding=ft.Padding.only(left=68),
+            )
+        )
+        controls: list[ft.Control] = [
+            self._build_verdict(state, detail=detail, readouts=readouts, footer=footer)
+        ]
+        controls.append(self._build_issue_list(report))
+        return ft.Column(controls=controls, spacing=14, tight=True)
 
+    def _build_issue_list(self, report: QualityReport) -> ft.Control:
+        if not report.issues:
+            return card(
+                ft.Row(
+                    controls=[
+                        ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE, size=20, color=COLORS.success),
+                        ft.Column(
+                            controls=[
+                                ft.Text(
+                                    "Nothing flagged",
+                                    size=14,
+                                    weight=ft.FontWeight.W_600,
+                                    color=COLORS.text,
+                                ),
+                                ft.Text(
+                                    "The checks did not flag missing, empty, duplicate, misaligned, "
+                                    "scaled, or jumpy frames. Watch the animation yourself before "
+                                    "approving.",
+                                    size=12,
+                                    color=COLORS.text_muted,
+                                ),
+                            ],
+                            spacing=3,
+                            tight=True,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
+                padding=18,
+            )
         issues = sorted(
             report.issues,
             key=lambda issue: (
                 _SEVERITY_ORDER[issue.severity],
-                issue.frame_index if issue.frame_index is not None else -1,
                 issue.check,
+                issue.frame_index if issue.frame_index is not None else -1,
             ),
         )
-        if issues:
-            controls.append(
-                card_header(
-                    f"Potential Issues ({len(issues)})",
-                    "Review each item in context; warnings may be intentional animation choices.",
+        groups: list[ft.Control] = []
+        for severity in (QualitySeverity.ERROR, QualitySeverity.WARNING, QualitySeverity.INFO):
+            in_severity = [issue for issue in issues if issue.severity is severity]
+            if not in_severity:
+                continue
+            if groups:
+                groups.append(ft.Container(height=6))
+            groups.append(self._build_severity_group(severity, in_severity))
+        return ft.Container(
+            content=ft.Column(controls=groups, spacing=8, tight=True),
+            bgcolor=COLORS.surface,
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=14,
+            padding=ft.Padding.only(left=20, right=14, top=18, bottom=14),
+        )
+
+    def _build_severity_group(
+        self, severity: QualitySeverity, issues: list[QualityIssue]
+    ) -> ft.Control:
+        icon, color, _soft = _SEVERITY_STYLE[severity]
+        singular, plural = _SEVERITY_NOUN[severity]
+        header = ft.Row(
+            controls=[
+                ft.Icon(icon, size=18, color=color),
+                ft.Text(
+                    _plural(len(issues), singular, plural).capitalize(),
+                    size=15,
+                    weight=ft.FontWeight.W_600,
+                    color=COLORS.text,
+                ),
+                ft.Text(_SEVERITY_HINT[severity], size=12, color=COLORS.text_dim, expand=True),
+            ],
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        controls: list[ft.Control] = [header]
+        # Group by check so repeated findings read as one item with frames.
+        by_check: dict[str, list[QualityIssue]] = {}
+        for issue in issues:
+            by_check.setdefault(issue.check, []).append(issue)
+        for check, items in by_check.items():
+            controls.append(self._build_check_block(check, items, color))
+        return ft.Column(controls=controls, spacing=6, tight=True)
+
+    def _build_check_block(
+        self, check: str, issues: list[QualityIssue], color: str
+    ) -> ft.Control:
+        frames = sorted(
+            {issue.frame_index + 1 for issue in issues if issue.frame_index is not None}
+        )
+        if not frames:
+            where = ""
+        elif len(frames) == 1:
+            where = f"Frame {frames[0]}"
+        else:
+            shown = ", ".join(str(number) for number in frames[:12])
+            more = f" and {len(frames) - 12} more" if len(frames) > 12 else ""
+            where = f"Frames {shown}{more}"
+        title_controls: list[ft.Control] = [
+            ft.Text(check_label(check), size=13, weight=ft.FontWeight.W_600, color=COLORS.text),
+        ]
+        if where:
+            title_controls.append(ft.Text(where, size=12, color=COLORS.text_muted))
+        rows: list[ft.Control] = [
+            ft.Row(
+                controls=title_controls,
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        ]
+        explanation = check_explanation(check)
+        if explanation:
+            rows.append(ft.Text(explanation, size=11, color=COLORS.text_dim))
+        for issue in issues:
+            rows.append(self._build_issue_row(issue))
+        return ft.Container(
+            content=ft.Column(controls=rows, spacing=4, tight=True),
+            padding=ft.Padding.only(left=14, top=8, bottom=8),
+            margin=ft.Margin.only(left=8),
+            border=ft.Border.only(left=ft.BorderSide(2, color)),
+        )
+
+    def _build_issue_row(self, issue: QualityIssue) -> ft.Control:
+        measurement = describe_measurement(issue)
+        text_controls: list[ft.Control] = [
+            ft.Text(issue.message, size=12, color=COLORS.text_muted),
+        ]
+        if measurement:
+            text_controls.append(ft.Text(measurement, size=11, color=COLORS.text_dim))
+        row_controls: list[ft.Control] = [
+            ft.Container(
+                content=ft.Text(
+                    f"{issue.frame_index + 1}" if issue.frame_index is not None else "—",
+                    size=13,
+                    weight=ft.FontWeight.W_300,
+                    color=COLORS.text,
+                    text_align=ft.TextAlign.RIGHT,
+                ),
+                width=28,
+                tooltip=(
+                    f"Frame {issue.frame_index + 1}" if issue.frame_index is not None else None
+                ),
+            ),
+            ft.Column(controls=text_controls, spacing=1, tight=True, expand=True),
+        ]
+        if issue.frame_index is not None:
+            row_controls.append(
+                compact_text_button(
+                    "Inspect frame",
+                    icon=ft.Icons.OPEN_IN_NEW,
+                    on_click=partial(self._on_jump_to_frame, issue.frame_index),
+                    tooltip=f"Open Animation Studio at frame {issue.frame_index + 1}",
                 )
             )
-            for issue in issues:
-                controls.append(self._build_issue_card(issue))
-        else:
-            controls.append(
-                card(
+        return ft.Container(
+            content=ft.Row(
+                controls=row_controls,
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            padding=ft.Padding.only(top=4, bottom=4),
+        )
+
+    # -------------------------------------------------------------- inspector
+
+    def _build_inspector(self, report: QualityReport | None, current: bool) -> ft.Control:
+        project = self.project
+        thresholds = project.quality_thresholds if project is not None else QualityThresholds()
+        sections: list[ft.Control] = []
+        if report is not None:
+            sections.append(self._build_approval_section(report, current))
+            sections.append(divider())
+        sections.append(
+            section(
+                "Thresholds",
+                *[
                     ft.Row(
                         controls=[
-                            icon_chip(
-                                ft.Icons.CHECK_CIRCLE_OUTLINE,
-                                color=COLORS.success,
-                                bgcolor=COLORS.success_soft,
-                                size=38,
-                            ),
-                            ft.Column(
-                                controls=[
-                                    ft.Text(
-                                        "No potential issues detected",
-                                        size=14,
-                                        weight=ft.FontWeight.W_600,
-                                        color=COLORS.text,
-                                    ),
-                                    ft.Text(
-                                        "The current automated checks did not flag missing, empty, "
-                                        "duplicate, misaligned, scaled, or discontinuous frames. "
-                                        "This is guidance, not a guarantee — review the animation "
-                                        "manually before approval.",
-                                        size=12,
-                                        color=COLORS.text_muted,
-                                    ),
-                                ],
-                                spacing=3,
-                                tight=True,
-                                expand=True,
-                            ),
+                            ft.Text(label, size=12, color=COLORS.text_muted, width=110),
+                            ft.Text(value, size=12, color=COLORS.text, expand=True),
                         ],
-                        spacing=12,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    padding=16,
-                )
-            )
-
-        controls.append(self._build_approval_card(report, current))
-        return ft.Column(controls=controls, spacing=12, tight=True)
-
-    def _build_issue_card(self, issue: QualityIssue) -> ft.Control:
-        icon, color, soft = _SEVERITY_STYLE[issue.severity]
-        header_controls: list[ft.Control] = [
-            badge(issue.severity.label, color=color, bgcolor=soft),
-            badge(
-                check_label(issue.check),
-                color=COLORS.text,
-                bgcolor=COLORS.surface,
-            ),
-        ]
-        if issue.frame_index is not None:
-            header_controls.append(
-                badge(
-                    f"Frame #{issue.frame_index + 1}",
-                    color=COLORS.accent,
-                    bgcolor=COLORS.accent_soft,
-                )
-            )
-        details: list[ft.Control] = [
-            ft.Row(controls=header_controls, spacing=6),
-            ft.Text(issue.message, size=13, color=COLORS.text),
-        ]
-        if issue.measured_value is not None or issue.threshold is not None:
-            details.append(
-                ft.Text(
-                    f"Measured: {_format_metric(issue.measured_value)} · "
-                    f"Threshold: {_format_metric(issue.threshold)}",
-                    size=11,
-                    color=COLORS.text_muted,
-                )
-            )
-        explanation = check_explanation(issue.check)
-        if explanation:
-            details.append(
-                ft.Text(explanation, size=11, color=COLORS.text_dim)
-            )
-        trailing: ft.Control
-        if issue.frame_index is not None:
-            trailing = compact_text_button(
-                "Inspect frame",
-                icon=ft.Icons.OPEN_IN_NEW,
-                on_click=partial(self._on_jump_to_frame, issue.frame_index),
-                tooltip=f"Open Animation Studio at frame #{issue.frame_index + 1}",
-            )
-        else:
-            trailing = ft.Container(width=0)
-        return card(
-            ft.Row(
-                controls=[
-                    icon_chip(icon, color=color, bgcolor=soft, size=34),
-                    ft.Column(controls=details, spacing=4, tight=True, expand=True),
-                    trailing,
+                        spacing=8,
+                    )
+                    for label, value in _threshold_rows(thresholds)
                 ],
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.START,
-            ),
-            padding=12,
+                ft.Container(height=2),
+                ft.Row(controls=[self.thresholds_button]),
+                note="Shared by every animation in this project. Changing them marks reports out of date.",
+            )
         )
+        sections.append(divider())
+        sections.append(
+            section(
+                "About these checks",
+                ft.Text(_GUIDANCE, size=12, color=COLORS.text_muted),
+            )
+        )
+        return inspector(*sections, spacing=18)
 
-    def _build_approval_card(
+    def _build_approval_section(
         self, report: QualityReport, current: bool
     ) -> ft.Control:
         disabled_by_state = (not current) or report.has_errors
         self._approval_base_disabled = disabled_by_state
         self._approval_checkbox = ft.Checkbox(
-            label="Approve these frames manually",
+            label="I reviewed and approve these frames",
             value=bool(report.approved) and current,
             active_color=COLORS.accent,
             label_style=ft.TextStyle(size=13, color=COLORS.text),
             disabled=disabled_by_state,
         )
         self._approval_note = styled_text_field(
-            label="Approval note (optional)",
+            label="Note (optional)",
+            hint_text="For example, why a warning is intended",
             value=report.approval_note if current else "",
             multiline=True,
             min_lines=2,
-            max_lines=3,
+            max_lines=4,
             read_only=disabled_by_state,
         )
-        self._approval_button = secondary_button(
-            "Save Approval Decision",
-            icon=ft.Icons.SAVE_OUTLINED,
+        self._approval_button = primary_button(
+            "Save review",
+            icon=ft.Icons.CHECK,
             on_click=self._on_save_approval,
             disabled=disabled_by_state,
         )
@@ -768,52 +947,33 @@ class QualityControlView:
             self._approval_note,
             self._approval_button,
         ]
-        note_bits: list[ft.Control] = [
-            card_header(
-                "Manual Approval",
-                "Approval is recorded for this exact frame state and becomes outdated when "
-                "frames, processing settings, or thresholds change.",
-            )
-        ]
         if not current:
-            note_bits.append(
-                ft.Text(
-                    "Re-run checks before changing approval for the current frames.",
-                    size=12,
-                    color=COLORS.warning,
-                )
+            status = ft.Text(
+                "Run checks again before changing the review for the current frames.",
+                size=12,
+                color=COLORS.warning,
             )
         elif report.has_errors:
-            note_bits.append(
-                ft.Text(
-                    "Resolve error-level issues before approving. Warning-level issues may be "
-                    "accepted with an explanatory note after manual review.",
-                    size=12,
-                    color=COLORS.error,
-                )
+            status = ft.Text(
+                "Fix the errors first. Warnings can be approved with a note after you "
+                "review them.",
+                size=12,
+                color=COLORS.error,
             )
         else:
-            note_bits.append(
-                ft.Text(
-                    "Warnings are potential issues, not proof of defects. Approving confirms a "
-                    "human reviewed them.",
-                    size=11,
-                    color=COLORS.text_dim,
-                )
+            status = ft.Text(
+                "Warnings are possible issues, not proof of a defect. Approving records "
+                "that you looked at them.",
+                size=12,
+                color=COLORS.text_muted,
             )
-        note_bits.extend(
-            [
-                self._approval_checkbox,
-                self._approval_note,
-                ft.Row(
-                    controls=[self._approval_button],
-                    alignment=ft.MainAxisAlignment.END,
-                ),
-            ]
-        )
-        return card(
-            ft.Column(controls=note_bits, spacing=8, tight=True),
-            padding=16,
+        return section(
+            "Your review",
+            status,
+            self._approval_checkbox,
+            self._approval_note,
+            ft.Row(controls=[self._approval_button]),
+            note="Approval covers these exact frames and settings. Any change makes it out of date.",
         )
 
     # ----------------------------------------------------------------- actions
@@ -989,14 +1149,14 @@ class QualityControlView:
         self.app.refresh()
         if report.error_count:
             message = (
-                f"Quality checks found {report.error_count} error(s) and "
-                f"{report.warning_count} warning(s); review manually before approval."
+                f"Checks found {_plural(report.error_count, 'error')} and "
+                f"{_plural(report.warning_count, 'warning')}. Fix the errors before approving."
             )
             kind = "warning"
         elif report.warning_count or report.info_count:
             message = (
-                f"Quality checks found {report.warning_count} warning(s) and "
-                f"{report.info_count} info item(s); review manually before approval."
+                f"Checks found {_plural(report.warning_count, 'warning')} and "
+                f"{_plural(report.info_count, 'note')}. Review them before approving."
             )
             kind = "warning"
         else:

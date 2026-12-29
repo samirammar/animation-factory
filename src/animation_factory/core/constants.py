@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-APP_NAME = "Animation Factory"
+APP_NAME = "Komaya"
+# Shown next to the name: コマ屋, "the frame shop". A koma is one frame of
+# animation (and one manga panel).
+APP_NAME_JA = "コマ屋"
+APP_TAGLINE = "Frames in, Godot out"
 DISTRIBUTION_NAME = "animation-factory"
 
 CONFIG_FILE_NAME = "settings.json"

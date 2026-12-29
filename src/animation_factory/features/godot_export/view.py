@@ -8,8 +8,10 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import threading
 from collections import Counter
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -37,16 +39,21 @@ from ...core.quality_service import QualityState
 from ...processing.errors import ExportError, ProcessingCancelled, ProcessingError
 from ...ui.components.primitives import (
     badge,
+    big_number,
     card,
     card_header,
     empty_state,
     form_error_text,
+    ghost_button,
     icon_chip,
+    inspector,
     page_header,
     primary_button,
     secondary_button,
+    section,
+    segmented_control,
     set_form_error,
-    styled_dropdown,
+    toggle_chip,
 )
 from ...ui.theme import COLORS
 from ..projects.dialogs import ConfirmDialog
@@ -64,6 +71,84 @@ _QUALITY_STYLE: dict[QualityState, tuple[str, str]] = {
     QualityState.WARNINGS: (COLORS.warning, COLORS.warning_soft),
     QualityState.CLEAN: (COLORS.info, COLORS.info_soft),
 }
+
+
+_METHOD_LABELS: dict[GodotExportMethod, str] = {
+    GodotExportMethod.INDIVIDUAL_FRAMES: "Frames",
+    GodotExportMethod.SPRITE_SHEETS: "Sheets",
+    GodotExportMethod.BOTH: "Both",
+}
+
+_METHOD_NOTES: dict[GodotExportMethod, str] = {
+    GodotExportMethod.INDIVIDUAL_FRAMES: (
+        "One PNG per frame. Each character's SpriteFrames resource points at the frame files."
+    ),
+    GodotExportMethod.SPRITE_SHEETS: (
+        "One sheet per animation. The SpriteFrames resource uses regions of each sheet."
+    ),
+    GodotExportMethod.BOTH: (
+        "Writes frame PNGs and sheets. The SpriteFrames resource uses the sheets."
+    ),
+}
+
+_FRAME_FILE = re.compile(r"^frame_\d+\.png$")
+_TREE_ROW_LIMIT = 80
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _format_when(value: datetime) -> str:
+    try:
+        local = value.astimezone()
+    except (ValueError, OSError):
+        local = value
+    return f"{local.day} {local.strftime('%b %Y, %H:%M')}"
+
+
+def _tree_icon(name: str) -> ft.IconData:
+    if name.endswith(".png"):
+        return ft.Icons.IMAGE_OUTLINED
+    if name.endswith(".gd"):
+        return ft.Icons.CODE_ROUNDED
+    return ft.Icons.DESCRIPTION_OUTLINED
+
+
+def _build_tree(paths: tuple[str, ...] | list[str]) -> dict:
+    """Nest relative paths into folders (dict) and files (None)."""
+    root: dict = {}
+    for path in paths:
+        node = root
+        parts = path.split("/")
+        for part in parts[:-1]:
+            child = node.setdefault(part + "/", {})
+            node = child
+        node.setdefault(parts[-1], None)
+    return root
+
+
+def _tree_rows(node: dict, depth: int = 0) -> list[tuple[int, str, str, bool]]:
+    """Flatten a tree into (depth, label, detail, is_folder) rows.
+
+    Folders come first; runs of frame_NNNN.png collapse into one row so a
+    long animation does not bury the rest of the tree.
+    """
+    rows: list[tuple[int, str, str, bool]] = []
+    folders = sorted(key for key, value in node.items() if isinstance(value, dict))
+    files = sorted(key for key, value in node.items() if value is None)
+    for folder in folders:
+        rows.append((depth, folder, "", True))
+        rows.extend(_tree_rows(node[folder], depth + 1))
+    frames = [name for name in files if _FRAME_FILE.match(name)]
+    others = [name for name in files if not _FRAME_FILE.match(name)]
+    if len(frames) > 2:
+        rows.append((depth, f"{frames[0]} … {frames[-1]}", _plural(len(frames), "frame"), False))
+    else:
+        others = sorted(others + frames)
+    for name in others:
+        rows.append((depth, name, "", False))
+    return rows
 
 
 def _find_animation(project: Project, character_id: str, animation_id: str) -> Animation | None:
@@ -116,25 +201,33 @@ class GodotExportView:
         self._progress_bar = ft.ProgressBar(
             value=0, color=COLORS.accent, bgcolor=COLORS.surface_alt
         )
-        self._progress_label = ft.Text("", size=12, color=COLORS.text_muted)
+        self._progress_label = ft.Text("", size=12, color=COLORS.text_muted, expand=True)
         self._cancel_button = secondary_button(
             "Cancel", icon=ft.Icons.CLOSE, on_click=self._on_cancel
         )
-        self._progress_row = ft.Row(
+        self._progress_row = ft.Column(
             controls=[
-                ft.Container(content=self._progress_bar, expand=True),
-                ft.Container(content=self._progress_label, width=220),
-                self._cancel_button,
+                self._progress_bar,
+                ft.Row(
+                    controls=[self._progress_label, self._cancel_button],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
             ],
-            spacing=10,
+            spacing=8,
+            tight=True,
             visible=False,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         self._error_text = form_error_text()
         self._feedback_text = ft.Text("", size=12, color=COLORS.info, visible=False)
         self._qc_host = ft.Container(visible=False)
         self._preview_host = ft.Container()
         self._result_host = ft.Container(visible=False)
+        self._history_host = ft.Container(visible=False)
+        self._method_note = ft.Text("", size=11, color=COLORS.text_dim)
+        self._animations_readout = big_number("0", "animations", size=26)
+        self._frames_readout = big_number("0", "frames", size=26)
+        self._files_readout = big_number("0", "files", size=26)
 
     # ------------------------------------------------------------------ build
 
@@ -160,67 +253,87 @@ class GodotExportView:
                 if animation.frames:
                     self._selected.add(key)
 
-    def _build_method_card(self, project: Project) -> ft.Control:
-        self.method_dropdown = styled_dropdown(
-            label="Export method",
-            value=project.godot_export_method.value,
-            options=[
-                ft.DropdownOption(key=method.value, text=method.label)
-                for method in GodotExportMethod
-            ],
-            on_select=self._on_method_change,
+    def _method_value(self) -> str:
+        control = getattr(self, "method_control", None)
+        values = list(getattr(control, "selected", None) or [])
+        if values:
+            return str(values[0])
+        if self.project is not None:
+            return self.project.godot_export_method.value
+        return GodotExportMethod.BOTH.value
+
+    def _build_inspector(self, project: Project) -> ft.Control:
+        self.method_control = segmented_control(
+            options=[(method.value, _METHOD_LABELS[method]) for method in GodotExportMethod],
+            selected=project.godot_export_method.value,
+            on_change=self._on_method_change,
+            tooltip="What the export writes for each animation",
             expand=True,
         )
-        self.godot_checkbox = ft.Checkbox(
-            label=(
-                "Validate with Godot headless after export"
+        self.godot_chip = toggle_chip(
+            "Check in Godot",
+            selected=self._godot_available,
+            icon=ft.Icons.VERIFIED_OUTLINED,
+            tooltip=(
+                "Open the export in Godot headless after writing it"
                 if self._godot_available
-                else "Godot headless validation unavailable (godot not found on PATH)"
+                else "Godot was not found on PATH"
             ),
-            value=self._godot_available,
-            disabled=not self._godot_available,
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=12, color=COLORS.text_muted),
         )
+        godot_note = (
+            "Structural checks always run. Godot headless also loads the export."
+            if self._godot_available
+            else "Godot was not found on PATH, so only structural checks run."
+        )
+        return inspector(
+            section(
+                "Method",
+                ft.Row(controls=[self.method_control]),
+                self._method_note,
+            ),
+            section(
+                "Checks",
+                ft.Row(controls=[self.godot_chip]),
+                note=godot_note,
+            ),
+            section(
+                "This export",
+                ft.Row(
+                    controls=[self._animations_readout, self._frames_readout],
+                    spacing=18,
+                    wrap=True,
+                    run_spacing=6,
+                ),
+                self._files_readout,
+            ),
+            self._qc_host,
+            ft.Row(controls=[ft.Container(content=self.export_button, expand=True)]),
+            self._progress_row,
+            self._error_text,
+            self._feedback_text,
+            spacing=18,
+        )
+
+    def _build_output_card(self, project: Project) -> ft.Control:
         try:
-            root = export_root_for(project)
-            root_text = str(root)
+            root_text = str(export_root_for(project))
         except ProjectError as exc:
             root_text = str(exc)
         return card(
             ft.Column(
                 controls=[
                     card_header(
-                        "Export Method",
-                        "Export individual PNG frames, sprite sheets, or both. Resources use "
-                        "Godot 4 SpriteFrames with generated EditorScript and metadata.",
+                        "Planned output",
+                        "Files are written to a staging folder and only replace the "
+                        "previous export after they pass validation.",
                     ),
-                    ft.Row(controls=[self.method_dropdown], spacing=10),
-                    self.godot_checkbox,
-                    ft.Container(
-                        content=ft.Column(
-                            controls=[
-                                ft.Text(
-                                    "OUTPUT ROOT",
-                                    size=10,
-                                    weight=ft.FontWeight.W_600,
-                                    color=COLORS.text_dim,
-                                ),
-                                ft.Text(
-                                    root_text,
-                                    size=11,
-                                    color=COLORS.text_dim,
-                                    selectable=True,
-                                    max_lines=2,
-                                    overflow=ft.TextOverflow.ELLIPSIS,
-                                ),
-                            ],
-                            spacing=2,
-                            tight=True,
-                        ),
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=10),
-                        bgcolor=COLORS.surface_alt,
-                        border_radius=8,
+                    ft.Text(
+                        root_text,
+                        size=11,
+                        color=COLORS.text_dim,
+                        selectable=True,
+                        max_lines=2,
+                        overflow=ft.TextOverflow.ELLIPSIS,
                     ),
                     self._preview_host,
                 ],
@@ -236,8 +349,16 @@ class GodotExportView:
         )
         color, bgcolor = _QUALITY_STYLE[state]
         label = state.label
-        if errors or warnings:
-            label += f" · {errors}E/{warnings}W"
+        counts = [
+            text
+            for count, text in (
+                (errors, _plural(errors, "error")),
+                (warnings, _plural(warnings, "warning")),
+            )
+            if count
+        ]
+        if counts:
+            label += f", {' and '.join(counts)}"
         return badge(label, color=color, bgcolor=bgcolor)
 
     def _animation_row(self, character: Character, animation: Animation) -> ft.Control:
@@ -251,62 +372,51 @@ class GodotExportView:
         )
         self._anim_checkboxes[key] = checkbox
         frame_count = len(animation.frames)
-        details: list[ft.Control] = [
-            ft.Row(
+        if has_frames:
+            detail = ft.Text(
+                f"{_plural(frame_count, 'frame')}, {animation.fps} fps, "
+                f"{'loops' if animation.loop else 'plays once'}, "
+                f"{animation.playback_direction.label.lower()}",
+                size=11,
+                color=COLORS.text_dim,
+            )
+        else:
+            detail = ft.Text(
+                "No frames yet, so it can't be exported. Import frames first.",
+                size=11,
+                color=COLORS.warning,
+            )
+        return ft.Container(
+            padding=ft.Padding.only(left=28, top=2, bottom=2),
+            content=ft.Row(
                 controls=[
-                    ft.Text(
-                        animation.name,
-                        size=13,
-                        weight=ft.FontWeight.W_600,
-                        color=COLORS.text if has_frames else COLORS.text_dim,
-                    ),
-                    badge(
-                        f"{frame_count} frame{'s' if frame_count != 1 else ''}",
-                        color=COLORS.text_muted if has_frames else COLORS.text_dim,
-                        bgcolor=COLORS.surface_alt,
+                    checkbox,
+                    ft.Column(
+                        controls=[
+                            ft.Text(
+                                animation.name,
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=COLORS.text if has_frames else COLORS.text_dim,
+                            ),
+                            detail,
+                        ],
+                        spacing=1,
+                        tight=True,
+                        expand=True,
                     ),
                     self._quality_badge(key),
                 ],
                 spacing=6,
-                wrap=True,
-                run_spacing=4,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
-        ]
-        if not has_frames:
-            details.append(
-                ft.Text(
-                    "No frames — not selectable. Import frames first.",
-                    size=11,
-                    color=COLORS.warning,
-                )
-            )
-        else:
-            details.append(
-                ft.Text(
-                    f"{animation.fps} FPS · {'Loop' if animation.loop else 'Once'} · "
-                    f"{animation.playback_direction.label}",
-                    size=11,
-                    color=COLORS.text_dim,
-                )
-            )
-        return ft.Container(
-            padding=ft.Padding.only(left=28, top=4, bottom=4),
-            content=ft.Row(
-                controls=[
-                    checkbox,
-                    ft.Column(controls=details, spacing=2, tight=True, expand=True),
-                ],
-                spacing=6,
-                vertical_alignment=ft.CrossAxisAlignment.START,
             ),
         )
 
     def _build_selection_card(self, project: Project) -> ft.Control:
-        self._select_all_button = secondary_button(
-            "Select All", icon=ft.Icons.CHECKLIST, on_click=self._select_all
+        self._select_all_button = ghost_button(
+            "Select all", icon=ft.Icons.CHECKLIST, on_click=self._select_all, color=COLORS.accent
         )
-        self._clear_button = secondary_button(
+        self._clear_button = ghost_button(
             "Clear", icon=ft.Icons.CLEAR_ALL, on_click=self._clear_selection
         )
         rows: list[ft.Control] = []
@@ -323,17 +433,13 @@ class GodotExportView:
                 on_change=partial(self._on_char_toggle, character.id),
             )
             self._char_checkboxes[character.id] = char_cb
-            char_badges: list[ft.Control] = [
-                badge(
-                    f"{len(character.animations)} animation{'s' if len(character.animations) != 1 else ''}",
-                    color=COLORS.text_muted,
-                    bgcolor=COLORS.surface_alt,
-                )
-            ]
+            trailing: ft.Control = ft.Text(
+                _plural(len(character.animations), "animation"),
+                size=12,
+                color=COLORS.text_muted,
+            )
             if not eligible:
-                char_badges.append(
-                    badge("No frames", color=COLORS.warning, bgcolor=COLORS.warning_soft)
-                )
+                trailing = badge("No frames", color=COLORS.warning, bgcolor=COLORS.warning_soft)
             rows.append(
                 ft.Row(
                     controls=[
@@ -345,7 +451,7 @@ class GodotExportView:
                             color=COLORS.text,
                             expand=True,
                         ),
-                        *char_badges,
+                        trailing,
                     ],
                     spacing=6,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -365,7 +471,7 @@ class GodotExportView:
                 )
         if not rows:
             body: ft.Control = ft.Text(
-                "No animations are defined. Add a character and animation first.",
+                "No animations yet. Add a character and an animation first.",
                 size=12,
                 color=COLORS.text_muted,
             )
@@ -375,12 +481,12 @@ class GodotExportView:
             ft.Column(
                 controls=[
                     card_header(
-                        "Characters & Animations",
-                        "Only animations with frames can be exported. Checkboxes select what "
-                        "goes into this export.",
+                        "Animations",
+                        "Tick what goes into this export. Only animations with frames "
+                        "can be exported.",
                         trailing=ft.Row(
                             controls=[self._select_all_button, self._clear_button],
-                            spacing=6,
+                            spacing=2,
                             tight=True,
                         ),
                     ),
@@ -392,11 +498,60 @@ class GodotExportView:
             padding=18,
         )
 
+    def _update_history(self) -> None:
+        project = self.project
+        records = project.recent_exports(6) if project is not None else []
+        if not records:
+            self._history_host.visible = False
+            self._history_host.content = None
+            return
+        rows: list[ft.Control] = []
+        for record in records:
+            names = ", ".join(record.character_names) or "No characters"
+            rows.append(
+                ft.Row(
+                    controls=[
+                        ft.Icon(ft.Icons.HISTORY_ROUNDED, size=16, color=COLORS.text_dim),
+                        ft.Column(
+                            controls=[
+                                ft.Text(
+                                    f"{record.format.label}: "
+                                    f"{_plural(record.animation_count, 'animation')}, "
+                                    f"{_plural(record.frame_count, 'frame')}",
+                                    size=12,
+                                    color=COLORS.text,
+                                ),
+                                ft.Text(
+                                    names,
+                                    size=11,
+                                    color=COLORS.text_dim,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
+                            spacing=1,
+                            tight=True,
+                            expand=True,
+                        ),
+                        ft.Text(
+                            _format_when(record.created_at), size=11, color=COLORS.text_muted
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+            )
+        self._history_host.content = ft.Container(
+            content=section("Recent exports", *rows),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=4),
+        )
+        self._history_host.visible = True
+
     def build(self) -> ft.Control:
         project = self.project
         subtitle = (
-            "Export final animation frames as individual PNGs, sprite sheets, or both, with "
-            "Godot 4 SpriteFrames resources, an EditorScript helper, and full metadata."
+            "Turn approved animations into Godot 4 SpriteFrames, with a setup script "
+            "and metadata."
         )
         if project is None:
             return ft.Column(
@@ -409,12 +564,12 @@ class GodotExportView:
                             message="Create or open a project to export Godot assets.",
                             actions=[
                                 primary_button(
-                                    "New Project",
+                                    "New project",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_project,
                                 ),
                                 secondary_button(
-                                    "Open Project",
+                                    "Open project",
                                     icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                                     on_click=self.app.request_open_project,
                                 ),
@@ -437,12 +592,12 @@ class GodotExportView:
                             message="Create a character with animations and frames before exporting.",
                             actions=[
                                 primary_button(
-                                    "New Character",
+                                    "New character",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_character,
                                 ),
                                 secondary_button(
-                                    "Go to Characters",
+                                    "Go to characters",
                                     icon=ft.Icons.GROUPS_OUTLINED,
                                     on_click=self._go_characters,
                                 ),
@@ -455,8 +610,10 @@ class GodotExportView:
                 tight=True,
             )
         self._init_selection(project)
-        method_card = self._build_method_card(project)
+        settings = self._build_inspector(project)
         selection_card = self._build_selection_card(project)
+        output_card = self._build_output_card(project)
+        self._update_history()
         self.export_button.disabled = not self._selected
         self._set_busy_controls()
         root = ft.Column(
@@ -464,17 +621,34 @@ class GodotExportView:
                 page_header(
                     "Godot Export",
                     subtitle,
-                    actions=[self.export_button],
+                    actions=[
+                        ghost_button(
+                            "Open export folder",
+                            icon=ft.Icons.FOLDER_OPEN_OUTLINED,
+                            on_click=self._open_export_folder,
+                        )
+                    ],
                 ),
-                self._progress_row,
-                self._error_text,
-                self._feedback_text,
-                self._result_host,
-                self._qc_host,
-                method_card,
-                selection_card,
+                ft.Row(
+                    controls=[
+                        ft.Column(
+                            controls=[
+                                self._result_host,
+                                selection_card,
+                                output_card,
+                                self._history_host,
+                            ],
+                            spacing=16,
+                            tight=True,
+                            expand=True,
+                        ),
+                        settings,
+                    ],
+                    spacing=16,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
             ],
-            spacing=14,
+            spacing=16,
             tight=True,
         )
         self._update_summary_ui(refresh_page=False)
@@ -604,18 +778,19 @@ class GodotExportView:
             errors += err_count
             warnings += warn_count
         if not unapproved:
-            self._qc_host.content = card(
-                ft.Row(
+            self._qc_host.content = ft.Container(
+                content=ft.Row(
                     controls=[
                         icon_chip(
                             ft.Icons.VERIFIED_OUTLINED,
                             color=COLORS.success,
                             bgcolor=COLORS.success_soft,
-                            size=34,
+                            size=30,
                         ),
                         ft.Text(
-                            f"All {len(selected)} selected animation"
-                            f"{'s are' if len(selected) != 1 else ' is'} manually approved.",
+                            "All selected animations are approved."
+                            if len(selected) != 1
+                            else "The selected animation is approved.",
                             size=12,
                             color=COLORS.text_muted,
                             expand=True,
@@ -624,35 +799,36 @@ class GodotExportView:
                     spacing=10,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                padding=12,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                bgcolor=COLORS.surface_alt,
+                border_radius=10,
             )
             self._qc_host.visible = True
             return
-        counts = Counter(unapproved)
-        state_text = ", ".join(
-            f"{count} {state.label.lower()}" for state, count in counts.items()
-        )
-        message = (
-            f"{len(unapproved)} of {len(selected)} selected animation"
-            f"{'s are' if len(unapproved) != 1 else ' is'} not manually approved "
-            f"({state_text}). Current reports contain {errors} error"
-            f"{'s' if errors != 1 else ''} and {warnings} warning"
-            f"{'s' if warnings != 1 else ''}. Exporting anyway requires an explicit "
-            "override confirmation."
-        )
-        self._qc_host.content = card(
-            ft.Row(
+        if len(unapproved) == len(selected):
+            who = "None of the selected animations is" if len(selected) > 1 else "This animation isn't"
+            message = f"{who} approved in Quality Control yet."
+        else:
+            message = (
+                f"{len(unapproved)} of {len(selected)} selected animations "
+                "aren't approved in Quality Control yet."
+            )
+        found = []
+        if errors:
+            found.append(f"{errors} error{'s' if errors != 1 else ''}")
+        if warnings:
+            found.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
+        if found:
+            message += f" Their reports list {' and '.join(found)}."
+        message += " You'll be asked to confirm before exporting."
+        self._qc_host.content = ft.Container(
+            content=ft.Row(
                 controls=[
-                    icon_chip(
-                        ft.Icons.WARNING_AMBER,
-                        color=COLORS.warning,
-                        bgcolor=COLORS.warning_soft,
-                        size=36,
-                    ),
+                    ft.Icon(ft.Icons.WARNING_AMBER, size=18, color=COLORS.warning),
                     ft.Column(
                         controls=[
                             ft.Text(
-                                "Quality review required",
+                                "Not approved yet",
                                 size=13,
                                 weight=ft.FontWeight.W_600,
                                 color=COLORS.text,
@@ -670,32 +846,48 @@ class GodotExportView:
                     ),
                 ],
                 spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                vertical_alignment=ft.CrossAxisAlignment.START,
             ),
-            padding=14,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
             bgcolor=COLORS.warning_soft,
+            border_radius=10,
         )
         self._qc_host.visible = True
 
+    def _set_readouts(self, animations: int, frames: int, files: int) -> None:
+        for readout, count, word in (
+            (self._animations_readout, animations, "animation"),
+            (self._frames_readout, frames, "frame"),
+            (self._files_readout, files, "file"),
+        ):
+            readout.controls[0].value = str(count)
+            readout.controls[1].value = word if count == 1 else f"{word}s"
+
     def _update_output_preview(self) -> None:
         project = self.project
+        try:
+            self._method_note.value = _METHOD_NOTES[GodotExportMethod(self._method_value())]
+        except ValueError:
+            self._method_note.value = ""
         if project is None:
             self._preview_host.content = None
             return
         targets = self._selected_targets()
         if not targets:
+            self._set_readouts(0, 0, 0)
             self._preview_host.content = ft.Text(
-                "Select at least one animation to preview output files.",
+                "Select at least one animation to see the files it will create.",
                 size=12,
                 color=COLORS.text_dim,
             )
             return
         try:
-            method = GodotExportMethod(str(self.method_dropdown.value))
+            method = GodotExportMethod(self._method_value())
             paths = planned_export_paths(project, targets, method)
         except (ProjectError, ExportError, ValueError) as exc:
+            self._set_readouts(len(targets), 0, 0)
             self._preview_host.content = ft.Text(
-                f"Output preview unavailable: {exc}", size=12, color=COLORS.warning
+                f"Can't plan the output: {exc}", size=12, color=COLORS.warning
             )
             return
         frame_count = sum(
@@ -706,35 +898,51 @@ class GodotExportView:
             ]
             if animation is not None
         )
-        shown = paths[:8]
-        lines = "\n".join(f"  {path}" for path in shown)
-        if len(paths) > len(shown):
-            lines += f"\n  … and {len(paths) - len(shown)} more file{'s' if len(paths) - len(shown) != 1 else ''}"
+        self._set_readouts(len(targets), frame_count, len(paths))
+        rows = _tree_rows(_build_tree(paths))
+        hidden = max(0, len(rows) - _TREE_ROW_LIMIT)
+        tree_controls: list[ft.Control] = []
+        for depth, label, detail, is_folder in rows[:_TREE_ROW_LIMIT]:
+            name = label.rstrip("/") if is_folder else label
+            line: list[ft.Control] = [
+                ft.Container(width=depth * 18),
+                ft.Icon(
+                    ft.Icons.FOLDER_OUTLINED if is_folder else _tree_icon(name),
+                    size=15,
+                    color=COLORS.text_muted if is_folder else COLORS.text_dim,
+                ),
+                ft.Text(
+                    name,
+                    size=12,
+                    color=COLORS.text if is_folder else COLORS.text_muted,
+                    font_family="monospace",
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+            ]
+            if detail:
+                line.append(ft.Text(detail, size=11, color=COLORS.text_dim))
+            tree_controls.append(
+                ft.Row(
+                    controls=line,
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+            )
+        if hidden:
+            tree_controls.append(
+                ft.Text(
+                    f"and {_plural(hidden, 'more line')}",
+                    size=11,
+                    color=COLORS.text_dim,
+                )
+            )
         self._preview_host.content = ft.Container(
-            content=ft.Column(
-                controls=[
-                    ft.Text(
-                        f"OUTPUT PREVIEW · {len(paths)} files · {frame_count} frame"
-                        f"{'s' if frame_count != 1 else ''} · {len(targets)} animation"
-                        f"{'s' if len(targets) != 1 else ''}",
-                        size=10,
-                        weight=ft.FontWeight.W_600,
-                        color=COLORS.text_dim,
-                    ),
-                    ft.Text(
-                        lines,
-                        size=11,
-                        color=COLORS.text_muted,
-                        font_family="monospace",
-                        selectable=True,
-                    ),
-                ],
-                spacing=4,
-                tight=True,
-            ),
-            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
-            bgcolor=COLORS.surface_alt,
-            border_radius=8,
+            content=ft.Column(controls=tree_controls, spacing=3, tight=True),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+            bgcolor=COLORS.bg,
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=10,
         )
 
     def _update_summary_ui(self, *, refresh_page: bool) -> None:
@@ -757,13 +965,13 @@ class GodotExportView:
             self.app.page.update()
             return
         try:
-            method = GodotExportMethod(str(self.method_dropdown.value))
+            method = GodotExportMethod(self._method_value())
         except ValueError as exc:
             self._set_error(f"Unknown export method: {exc}")
             self.app.page.update()
             return
         validate_with_godot = bool(
-            self._godot_available and self.godot_checkbox.value
+            self._godot_available and self.godot_chip.selected
         )
         selected_unapproved: list[QualityState] = []
         errors = 0
@@ -796,7 +1004,7 @@ class GodotExportView:
                 self.app,
                 title="Export without manual approval?",
                 message=message,
-                confirm_label="Export Anyway",
+                confirm_label="Export anyway",
                 on_confirm=partial(
                     self._start_export, targets, method, validate_with_godot
                 ),
@@ -918,6 +1126,7 @@ class GodotExportView:
         if status is JobStatus.COMPLETED and result is not None:
             self._last_result = result
             self._render_result(result, save_error)
+            self._update_history()
             self._set_error(None)
             self._feedback_text.visible = False
             self.app.page.update()
@@ -955,13 +1164,13 @@ class GodotExportView:
         structural_soft = COLORS.success_soft if structural_ok else COLORS.error_soft
         if godot_status == "passed":
             godot_color, godot_soft = COLORS.success, COLORS.success_soft
-            godot_label = f"Godot headless {godot_status}"
+            godot_label = f"Godot check {godot_status}"
         elif godot_status == "skipped":
             godot_color, godot_soft = COLORS.info, COLORS.info_soft
-            godot_label = "Godot headless skipped"
+            godot_label = "Godot check skipped"
         else:
             godot_color, godot_soft = COLORS.error, COLORS.error_soft
-            godot_label = f"Godot headless {godot_status}"
+            godot_label = f"Godot check {godot_status}"
 
         issues = validation.structural.issues
         issue_controls: list[ft.Control] = []
@@ -975,7 +1184,7 @@ class GodotExportView:
             )
         if len(issues) > 8:
             issue_controls.append(
-                ft.Text(f"… and {len(issues) - 8} more validation issue(s).", size=11, color=COLORS.text_muted)
+                ft.Text(f"And {_plural(len(issues) - 8, 'more validation issue')}.", size=11, color=COLORS.text_muted)
             )
         godot_detail = validation.godot.message
         if godot_status == "skipped":
@@ -991,21 +1200,21 @@ class GodotExportView:
         shown_files = result.files[:10]
         file_lines = "\n".join(f"  {path}" for path in shown_files)
         if len(result.files) > len(shown_files):
-            file_lines += f"\n  … and {len(result.files) - len(shown_files)} more files"
+            file_lines += f"\n  and {len(result.files) - len(shown_files)} more files"
         resource_paths = "\n".join(
             f"  res://{character.sprite_frames}" for character in result.characters
         )
 
+        mono = {"size": 11, "color": COLORS.text_muted, "font_family": "monospace", "selectable": True}
         content: list[ft.Control] = [
             card_header(
-                "Export Result",
-                f"{result.animation_count} animation"
-                f"{'s' if result.animation_count != 1 else ''} · {result.frame_count} frame"
-                f"{'s' if result.frame_count != 1 else ''} · {len(result.files)} files",
+                "Export finished" if validation.ok else "Exported with problems",
+                f"{_plural(result.animation_count, 'animation')}, "
+                f"{_plural(result.frame_count, 'frame')}, {_plural(len(result.files), 'file')}",
                 trailing=ft.Row(
                     controls=[
                         badge(
-                            f"Structural {'passed' if structural_ok else 'failed'}",
+                            f"Structure {'passed' if structural_ok else 'failed'}",
                             color=structural_color,
                             bgcolor=structural_soft,
                         ),
@@ -1035,62 +1244,37 @@ class GodotExportView:
                 ft.Container(
                     content=ft.Column(
                         controls=[
-                            ft.Text(
-                                "OUTPUT FOLDER",
-                                size=10,
-                                weight=ft.FontWeight.W_600,
-                                color=COLORS.text_dim,
+                            section(
+                                "Output folder",
+                                ft.Text(
+                                    str(result.target_dir),
+                                    size=12,
+                                    color=COLORS.text,
+                                    selectable=True,
+                                ),
                             ),
-                            ft.Text(
-                                str(result.target_dir),
-                                size=12,
-                                color=COLORS.text,
-                                selectable=True,
-                            ),
-                            ft.Text(
-                                "SPRITEFRAMES RESOURCES",
-                                size=10,
-                                weight=ft.FontWeight.W_600,
-                                color=COLORS.text_dim,
-                            ),
-                            ft.Text(
-                                resource_paths,
-                                size=11,
-                                color=COLORS.text_muted,
-                                font_family="monospace",
-                                selectable=True,
-                            ),
-                            ft.Text(
-                                "FILES (preview)",
-                                size=10,
-                                weight=ft.FontWeight.W_600,
-                                color=COLORS.text_dim,
-                            ),
-                            ft.Text(
-                                file_lines,
-                                size=11,
-                                color=COLORS.text_muted,
-                                font_family="monospace",
-                                selectable=True,
-                            ),
+                            section("SpriteFrames resources", ft.Text(resource_paths, **mono)),
+                            section("First files", ft.Text(file_lines, **mono)),
                         ],
-                        spacing=4,
+                        spacing=12,
                         tight=True,
                     ),
-                    padding=ft.Padding.symmetric(horizontal=12, vertical=10),
-                    bgcolor=COLORS.surface_alt,
-                    border_radius=8,
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+                    bgcolor=COLORS.bg,
+                    border=ft.Border.all(1, COLORS.border),
+                    border_radius=10,
                 ),
                 ft.Text(
-                    "Copy the export contents into your Godot 4 project root, open it once to "
-                    "import PNGs, then run tools/setup_animations.gd in the Script editor.",
+                    "Copy the export into your Godot 4 project folder, open the project once "
+                    "so it imports the PNGs, then run tools/setup_animations.gd from the "
+                    "Script editor.",
                     size=11,
                     color=COLORS.text_dim,
                 ),
                 ft.Row(
                     controls=[
                         secondary_button(
-                            "Open Export Folder",
+                            "Open export folder",
                             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                             on_click=self._open_export_folder,
                         )
@@ -1146,10 +1330,10 @@ class GodotExportView:
     # ---------------------------------------------------------------- plumbing
 
     def _set_busy_controls(self) -> None:
-        if hasattr(self, "method_dropdown"):
-            self.method_dropdown.disabled = self._busy
-        if hasattr(self, "godot_checkbox"):
-            self.godot_checkbox.disabled = self._busy or not self._godot_available
+        if hasattr(self, "method_control"):
+            self.method_control.disabled = self._busy
+        if hasattr(self, "godot_chip"):
+            self.godot_chip.disabled = self._busy or not self._godot_available
         self._update_selection_controls()
         self._cancel_button.disabled = not self._busy or (
             self._cancel_event is not None and self._cancel_event.is_set()

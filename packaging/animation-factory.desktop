@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Animation Factory
+Name=Komaya
 Comment=Turn character art into Godot 4 animation assets
 Exec=animation-factory
 Icon=animation-factory

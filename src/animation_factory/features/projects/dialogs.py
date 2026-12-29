@@ -81,7 +81,7 @@ class NewProjectDialog:
             expand=True,
         )
         self.fps_field = styled_text_field(
-            label="Default FPS",
+            label="Default fps",
             value=str(DEFAULT_FPS),
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
@@ -102,7 +102,7 @@ class NewProjectDialog:
 
         self.dialog = _dialog_shell(
             icon=ft.Icons.ADD,
-            title="New Project",
+            title="New project",
             subtitle="Set up a production workspace for a character pipeline.",
             content=ft.Column(
                 controls=[
@@ -132,7 +132,7 @@ class NewProjectDialog:
             ),
             actions=[
                 ghost_button("Cancel", on_click=self._cancel),
-                primary_button("Create Project", icon=ft.Icons.ADD, on_click=self._create),
+                primary_button("Create project", icon=ft.Icons.ADD, on_click=self._create),
             ],
         )
 
@@ -200,7 +200,7 @@ class NewProjectDialog:
             frame_height = self._parse_int(
                 self.frame_height_field, "Frame height", MIN_FRAME_SIZE, MAX_FRAME_SIZE
             )
-            default_fps = self._parse_int(self.fps_field, "Default FPS", MIN_FPS, MAX_FPS)
+            default_fps = self._parse_int(self.fps_field, "Default fps", MIN_FPS, MAX_FPS)
         except ValueError as exc:
             set_form_error(self.error_text, str(exc))
             self.app.page.update()
@@ -256,7 +256,7 @@ class DuplicateProjectDialog:
 
         self.dialog = _dialog_shell(
             icon=ft.Icons.CONTENT_COPY_OUTLINED,
-            title="Duplicate Project",
+            title="Duplicate project",
             subtitle=f"Create an independent copy of '{project.name}'.",
             content=ft.Column(
                 controls=[
@@ -288,7 +288,7 @@ class DuplicateProjectDialog:
             actions=[
                 ghost_button("Cancel", on_click=self._cancel),
                 primary_button(
-                    "Duplicate Project",
+                    "Duplicate project",
                     icon=ft.Icons.CONTENT_COPY_OUTLINED,
                     on_click=self._duplicate,
                 ),

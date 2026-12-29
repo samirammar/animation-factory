@@ -337,6 +337,9 @@ class OpenAIApiGenerator:
 _GEMINI_FILE_INPUT = 'input[type=file][accept="image/*,video/*"]'
 _GEMINI_TEXTBOX = 'div.ql-editor[role="textbox"]'
 _GEMINI_IMAGE = "img.image"
+_GEMINI_REPLY = "message-content"
+# A text-only reply that stops changing for this long means no image is coming.
+REPLY_SETTLE_S = 30.0
 _SAVE_LAST_IMAGE_JS = (
     "async () => { const imgs=[...document.querySelectorAll('img.image')];"
     " const im=imgs[imgs.length-1];"
@@ -402,16 +405,27 @@ class BrowserGenerator:
                         "Settings, Image generation, Open browser to sign in."
                     ) from exc
                 before = page.locator(_GEMINI_IMAGE).count()
+                replies_before = page.locator(_GEMINI_REPLY).count()
                 if request.images:
                     page.locator(_GEMINI_FILE_INPUT).set_input_files([str(p) for p in request.images])
                     page.wait_for_timeout(3000 + 1500 * len(request.images))
                 page.locator(_GEMINI_TEXTBOX).fill(request.prompt)
                 page.keyboard.press("Enter")
                 deadline = time.monotonic() + self.timeout_s
+                last_reply, quiet_since = "", time.monotonic()
                 while page.locator(_GEMINI_IMAGE).count() <= before:
-                    if time.monotonic() > deadline:
+                    now = time.monotonic()
+                    if now > deadline:
                         raise GenerationError(
                             "Gemini did not return an image in time." + self._explain(page)
+                        )
+                    reply = self._new_reply(page, replies_before)
+                    if reply != last_reply:
+                        last_reply, quiet_since = reply, now
+                    elif reply and now - quiet_since > REPLY_SETTLE_S:
+                        # Gemini answered in words only (a refusal or an error).
+                        raise GenerationError(
+                            "Gemini replied without an image." + self._explain(page)
                         )
                     page.wait_for_timeout(3000)
                 page.wait_for_timeout(4000)  # let the full-size image finish loading
@@ -422,11 +436,21 @@ class BrowserGenerator:
             raise GenerationError("Could not read the image from the Gemini page.")
         return to_png(base64.b64decode(data_url.split(",", 1)[1]))
 
+    @staticmethod
+    def _new_reply(page, replies_before: int) -> str:
+        try:
+            replies = page.locator(_GEMINI_REPLY)
+            if replies.count() <= replies_before:
+                return ""
+            return replies.last.inner_text(timeout=1000).strip()
+        except Exception:  # noqa: BLE001 - the page may be re-rendering
+            return ""
+
     def _explain(self, page) -> str:
         """Save a screenshot of the page and return Gemini's last reply, for the error."""
         parts = []
         try:
-            reply = page.locator("message-content").last.inner_text(timeout=2000).strip()
+            reply = page.locator(_GEMINI_REPLY).last.inner_text(timeout=2000).strip()
             if reply:
                 parts.append(f" Gemini replied: {reply[:300]}")
         except Exception:  # noqa: BLE001 - best effort only

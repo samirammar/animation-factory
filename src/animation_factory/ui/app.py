@@ -21,6 +21,7 @@ from ..features.dashboard.view import build_dashboard
 from ..features.frame_editor.view import FrameEditorView
 from ..features.frame_import.dialog import FrameImportDialog
 from ..features.godot_export.view import GodotExportView
+from ..features.new_clip.view import NewClipView
 from ..features.preview.state import PreviewPreferences
 from ..features.preview.view import AnimationStudioView
 from ..features.processing.batch_dialog import BatchProcessDialog
@@ -166,6 +167,10 @@ class FactoryApp:
             return build_dashboard(self)
         if self.selected_section_id == "characters":
             return build_characters_view(self)
+        if self.selected_section_id == "new_clip":
+            view = NewClipView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
         if self.selected_section_id == "animation_studio":
             view = AnimationStudioView(self)
             self._view_cleanup = view.dispose
@@ -239,6 +244,7 @@ class FactoryApp:
 
         pipeline_ids = [
             "characters",
+            "new_clip",
             "animation_studio",
             "frame_editor",
             "quality_control",

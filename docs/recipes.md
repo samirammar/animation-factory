@@ -1,5 +1,9 @@
 # Building a clip from a recipe
 
+Most people use the **New clip** screen, which writes the recipe for you and
+saves it in the project's `recipes/` folder. This page covers the recipe file
+and the `komaya build` command, for automation or batch runs.
+
 `komaya build` takes one clip from prompts to Godot-ready files:
 
 1. **Generate** each missing frame with the route chosen in Settings, Image
@@ -56,7 +60,7 @@ A recipe is a JSON file. Paths are relative to the recipe file.
 | `fps`, `loop`, `direction` | 12, true, forward | Playback. |
 | `frame_width`, `frame_height` | source size | Output frame size. |
 | `scale_mode`, `pivot` | match, bottom_center | How frames are sized and anchored. `match` evens out the character's size across frames before fitting, since image models draw it a little bigger or smaller each time. |
-| `screen_color` | `auto` | The flat colour the art is drawn on, then removed: `#00FF00` green, `#FF00FF` magenta or `#0000FF` blue. `auto` picks the one that clashes least with the reference images, so a green character is drawn on magenta. Komaya adds the background line to every prompt, so leave the background out of your prompts. |
+| `screen_color` | `auto` | The flat color the art is drawn on, then removed: `#00FF00` green, `#FF00FF` magenta or `#0000FF` blue. `auto` picks the one that clashes least with the reference images, so a green character is drawn on magenta. Komaya adds the background line to every prompt, so leave the background out of your prompts. |
 | `background` | screen | Background removal. The screen key clears that colour everywhere, including gaps between arm and body, and cleans tinted edges. |
 | `style_prompt` | empty | Put before every frame's prompt. |
 | `references` | none | Images sent with every frame, such as the model sheet. |

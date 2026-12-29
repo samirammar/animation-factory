@@ -62,7 +62,7 @@ controls, 99 for status badges.
 
 ## Shell
 
-The sidebar draws Characters → Animation Studio → Frame Editor → Quality
+The sidebar draws Characters → New clip → Animation Studio → Frame Editor → Quality
 Control → Sprite Sheets → Godot Export as a connected pipeline (the order
 work flows); Dashboard sits above it and Settings below. The top bar is a
 slim "project › section" path with Save.

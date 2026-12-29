@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +68,12 @@ GENERATED_DIR = "generated"
 PREVIEWS_DIR = "previews"
 
 Log = Callable[[str], None]
+# Called with (frame index, image path) whenever a frame image is ready.
+FrameReady = Callable[[int, Path], None]
+
+
+class PipelineCancelled(Exception):
+    """The user stopped the run; frames made so far stay on disk."""
 
 
 # ------------------------------------------------------------------ recipe
@@ -360,8 +367,23 @@ def run_pipeline(
     regenerate: bool = False,
     export: bool = True,
     log: Log = logger.info,
+    on_frame: FrameReady | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> PipelineResult:
-    """Run the whole clip. ``generator=None`` only uses frames already on disk."""
+    """Run the whole clip. ``generator=None`` only uses frames already on disk.
+
+    ``cancel_event`` is checked between frames and steps; a running image
+    request finishes first. Frames already made are kept for the next run.
+    """
+
+    def check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise PipelineCancelled("Stopped. Frames made so far are kept for the next run.")
+
+    def ready(index: int) -> None:
+        if on_frame is not None:
+            on_frame(index, frames[index])
+
     if project.directory is None:
         raise ProjectValidationError("The project is not bound to a folder.")
     folder = generated_dir(project, recipe)
@@ -373,12 +395,15 @@ def run_pipeline(
 
     # 1. Frames: given images are copied, missing ones generated, others reused.
     for index, (spec, target) in enumerate(zip(recipe.frames, frames)):
+        check_cancel()
         if spec.image:
             shutil.copyfile(base / spec.image, target)
             result.reused += 1
+            ready(index)
             continue
         if target.is_file() and not regenerate:
             result.reused += 1
+            ready(index)
             continue
         if generator is None:
             raise GenerationError(
@@ -388,11 +413,13 @@ def run_pipeline(
         log(f"Generating frame {index + 1} of {len(frames)}…")
         _generate_frame(generator, recipe, base, index, target, attempts)
         result.generated += 1
+        ready(index)
 
     # 2–3. Import, process, check; regenerate flagged frames and try again.
     regenerable = {i for i, spec in enumerate(recipe.frames) if not spec.image}
     flagged: list[int] = []
     for round_no in range(1, max(1, attempts) + 1):
+        check_cancel()
         result.rounds = round_no
         log(f"Processing and checking (round {round_no})…")
         character_id, animation_id, report = _import_and_check(
@@ -412,10 +439,12 @@ def run_pipeline(
         if not fixable or generator is None or round_no == attempts:
             break
         for index in fixable:
+            check_cancel()
             log(f"Frame {index + 1} was flagged; generating it again…")
             _archive(frames[index])
             _generate_frame(generator, recipe, base, index, frames[index], attempts)
             result.generated += 1
+            ready(index)
     result.unresolved_frames = flagged
     manager.save_project(project)
 

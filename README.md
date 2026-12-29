@@ -399,7 +399,12 @@ and only needed when AI background removal is selected.
     See [`packaging/README.md`](packaging/README.md); the bundle is
     self-contained and runs without a repository checkout.
 
-## Build a clip from a recipe
+## Generate a clip
+
+Open **New clip** in the sidebar, pick a character, write one line per pose
+and press **Generate frames**. Komaya draws, cleans up and checks the frames,
+then opens the clip for review. The same clip can be rebuilt from the
+terminal:
 
 `uv run komaya build RECIPE.json --project DIR` generates, processes, checks
 and exports one clip in a single run, redrawing frames that fail the check.

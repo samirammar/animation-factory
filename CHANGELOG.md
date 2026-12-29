@@ -16,6 +16,14 @@ This project follows semantic versioning once public releases begin.
   `GOOGLE_API_KEY` / `OPENAI_API_KEY` and never saved. Includes retries
   (attempts per frame). Sign-in opens a normal Chrome window with that
   profile.
+- **New clip screen** (sidebar, after Characters): pick a character, name
+  the clip, write one line per pose (with an optional stick-figure pose
+  guide), and press Generate frames. Frames appear as they arrive, flagged
+  ones are redrawn, and the finished clip opens in the Studio or Quality
+  Control. Runs keep going when you switch screens; Stop ends them and keeps
+  the frames made so far. Each clip is saved as a recipe in the project's
+  `recipes/` folder, so it can be loaded again or rebuilt with
+  `komaya build`.
 - **`komaya build`**: builds one clip from a JSON recipe. It generates the
   missing frames, processes and checks them, redraws flagged or empty frames,
   then exports a sprite sheet, Godot files and a preview video. It never

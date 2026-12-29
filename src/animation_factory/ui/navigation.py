@@ -39,6 +39,15 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         available=True,
     ),
     NavSection(
+        id="new_clip",
+        label="New clip",
+        icon=ft.Icons.AUTO_AWESOME_OUTLINED,
+        selected_icon=ft.Icons.AUTO_AWESOME,
+        description="Describe each pose and generate the frames.",
+        milestone="Generation",
+        available=True,
+    ),
+    NavSection(
         id="animation_studio",
         label="Animation Studio",
         icon=ft.Icons.MOVIE_OUTLINED,

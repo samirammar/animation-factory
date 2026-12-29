@@ -151,3 +151,35 @@ def test_fixed_screen_color_is_used_in_prompts(manager, tmp_path: Path) -> None:
     resolved = pipeline_service.resolve_screen_color(recipe, base)
     assert resolved.background.color == "#FF00FF"
     assert "magenta #FF00FF" in pipeline_service.screen_prompt("#FF00FF")
+
+
+def test_frames_are_reported_as_they_arrive(manager, tmp_path: Path) -> None:
+    recipe, base = pipeline_service.load_recipe(_recipe(tmp_path))
+    project = _project(manager, tmp_path)
+    seen: list[int] = []
+    pipeline_service.run_pipeline(
+        manager, project, recipe, base, FakeGenerator(), export=False,
+        log=lambda _m: None, on_frame=lambda index, path: seen.append(index),
+    )
+    # Four first tries, then frame 2 again after the check.
+    assert seen == [0, 1, 2, 3, 1]
+
+
+def test_stop_keeps_frames_made_so_far(manager, tmp_path: Path) -> None:
+    import threading
+
+    recipe, base = pipeline_service.load_recipe(_recipe(tmp_path))
+    project = _project(manager, tmp_path)
+    stop = threading.Event()
+
+    def on_frame(index: int, _path: Path) -> None:
+        if index == 1:
+            stop.set()
+
+    with pytest.raises(pipeline_service.PipelineCancelled):
+        pipeline_service.run_pipeline(
+            manager, project, recipe, base, FakeGenerator(), export=False,
+            log=lambda _m: None, on_frame=on_frame, cancel_event=stop,
+        )
+    folder = pipeline_service.generated_dir(project, recipe)
+    assert sorted(p.name for p in folder.glob("frame_*.png")) == ["frame_0001.png", "frame_0002.png"]

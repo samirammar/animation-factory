@@ -26,6 +26,7 @@ from ...core import processing_service
 from ...processing.image_loader import load_rgba
 from ...ui.components.thumbnails import render_thumbnail, thumbnail_from_file
 from ...ui.theme import COLORS
+from .art_dialog import open_character_art_dialog
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
@@ -422,6 +423,12 @@ def _hero_stage(
                     on_click=partial(app.request_add_reference_images, character.id),
                     tooltip="Copy reference art into the project (originals stay untouched)",
                 ),
+                compact_text_button(
+                    "Design with AI",
+                    icon=ft.Icons.AUTO_AWESOME,
+                    on_click=partial(open_character_art_dialog, app, character.id),
+                    tooltip="Describe the character and have it drawn",
+                ),
             ],
             spacing=6,
             tight=True,
@@ -450,6 +457,12 @@ def _reference_strip(
                         weight=ft.FontWeight.W_600,
                         color=COLORS.text,
                         expand=True,
+                    ),
+                    compact_text_button(
+                        "Design with AI",
+                        icon=ft.Icons.AUTO_AWESOME,
+                        on_click=partial(open_character_art_dialog, app, character.id),
+                        tooltip="Describe the character and have a new reference drawn",
                     ),
                     compact_text_button(
                         "Add images",

@@ -279,12 +279,12 @@ class AnimationStudioView:
                             message="Create or open a project to preview animations.",
                             actions=[
                                 primary_button(
-                                    "New Project",
+                                    "New project",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_project,
                                 ),
                                 secondary_button(
-                                    "Open Project",
+                                    "Open project",
                                     icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                                     on_click=self.app.request_open_project,
                                 ),
@@ -311,7 +311,7 @@ class AnimationStudioView:
                             ),
                             actions=[
                                 primary_button(
-                                    "New Character",
+                                    "New character",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_character,
                                 ),
@@ -345,7 +345,7 @@ class AnimationStudioView:
                             ),
                             actions=[
                                 primary_button(
-                                    "New Animation",
+                                    "New animation",
                                     icon=ft.Icons.ADD,
                                     on_click=partial(
                                         self.app.request_new_animation, character.id
@@ -379,7 +379,7 @@ class AnimationStudioView:
                             ),
                             actions=[
                                 primary_button(
-                                    "Import Frames",
+                                    "Import frames",
                                     icon=ft.Icons.FILE_UPLOAD_OUTLINED,
                                     on_click=partial(
                                         self.app.request_import_frames,
@@ -660,7 +660,7 @@ class AnimationStudioView:
             border=ft.Border.all(1, COLORS.border),
             border_radius=40,
             padding=ft.Padding.only(left=10, right=10, top=6, bottom=6),
-            shadow=ft.BoxShadow(blur_radius=24, color="#80000000", offset=ft.Offset(0, 8)),
+            shadow=ft.BoxShadow(blur_radius=24, color=COLORS.shadow, offset=ft.Offset(0, 8)),
         )
 
     def _build_screening_room(self) -> ft.Control:

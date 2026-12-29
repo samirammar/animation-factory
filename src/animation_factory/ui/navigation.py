@@ -67,7 +67,7 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
     ),
     NavSection(
         id="spritesheets",
-        label="Sprite Sheet Generator",
+        label="Sprite Sheets",
         icon=ft.Icons.GRID_ON_OUTLINED,
         selected_icon=ft.Icons.GRID_ON,
         description="Build one optimized sprite sheet per animation.",

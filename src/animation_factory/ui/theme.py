@@ -49,6 +49,7 @@ class Palette:
     playhead_soft: str = "#2A2212"
     onion_previous: str = "#FF5C5C"
     onion_next: str = "#48D68C"
+    shadow: str = "#80000000"
 
 
 COLORS = Palette()

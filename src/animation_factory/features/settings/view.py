@@ -11,12 +11,13 @@ from ...core.config import APP_NAME, APP_VERSION
 from ...core.events import AppEvent
 from ...ui.components.primitives import (
     card,
-    card_header,
+    divider,
     form_error_text,
-    icon_chip,
+    ghost_button,
     page_header,
     primary_button,
     secondary_button,
+    section,
     set_form_error,
     styled_text_field,
 )
@@ -24,6 +25,8 @@ from ...ui.theme import COLORS
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
+
+SETTINGS_WIDTH = 720
 
 
 class SettingsView:
@@ -35,7 +38,7 @@ class SettingsView:
             label="Default projects folder",
             value=str(settings.default_projects_root),
             hint_text="~/AnimationFactoryProjects",
-            helper="New projects are created here unless another location is chosen in the dialog.",
+            helper="New projects go here unless you pick another folder when you create one.",
             expand=True,
         )
         self.restore_switch = ft.Switch(
@@ -43,7 +46,7 @@ class SettingsView:
             active_color=COLORS.accent,
         )
         self.max_recent_field = styled_text_field(
-            label="Limit",
+            label=None,
             value=str(settings.max_recent_projects),
             keyboard_type=ft.KeyboardType.NUMBER,
         )
@@ -53,26 +56,26 @@ class SettingsView:
         controls: list[ft.Control] = [
             page_header(
                 "Settings",
-                "Application preferences. Project-specific options live in each project's project.json.",
+                "How the app behaves on this computer. Each project keeps its own options "
+                "in its project.json.",
             )
         ]
 
         load_error = self.app.settings_store.load_error
         if load_error:
             controls.append(
-                card(
-                    ft.Row(
+                ft.Container(
+                    width=SETTINGS_WIDTH,
+                    padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                    bgcolor=COLORS.warning_soft,
+                    border_radius=14,
+                    content=ft.Row(
                         controls=[
-                            icon_chip(
-                                ft.Icons.WARNING_AMBER,
-                                color=COLORS.warning,
-                                bgcolor=COLORS.warning_soft,
-                                size=36,
-                            ),
+                            ft.Icon(ft.Icons.WARNING_AMBER, size=18, color=COLORS.warning),
                             ft.Column(
                                 controls=[
                                     ft.Text(
-                                        "Settings were restored to defaults",
+                                        "Settings were reset to defaults",
                                         size=13,
                                         weight=ft.FontWeight.W_600,
                                         color=COLORS.text,
@@ -89,162 +92,139 @@ class SettingsView:
                                 expand=True,
                             ),
                         ],
-                        spacing=10,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=12,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
-                    padding=16,
-                    bgcolor=COLORS.warning_soft,
                 )
             )
 
-        locations = card(
-            ft.Column(
+        locations = section(
+            "New projects",
+            ft.Row(
                 controls=[
-                    card_header(
-                        "Project locations",
-                        "Where new project folders are created by default.",
-                    ),
-                    ft.Row(
-                        controls=[
-                            self.root_field,
-                            secondary_button(
-                                "Browse",
-                                icon=ft.Icons.FOLDER_OPEN_OUTLINED,
-                                on_click=self._browse,
-                            ),
-                        ],
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    self.root_field,
+                    secondary_button(
+                        "Browse",
+                        icon=ft.Icons.FOLDER_OPEN_OUTLINED,
+                        on_click=self._browse,
                     ),
                 ],
-                spacing=14,
-                tight=True,
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.START,
             ),
-            padding=20,
         )
 
-        restore_row = ft.Row(
-            controls=[
-                ft.Column(
-                    controls=[
-                        ft.Text(
-                            "Reopen the last project on startup",
-                            size=13,
-                            color=COLORS.text,
-                        ),
-                        ft.Text(
-                            "Restores the most recently opened project automatically when the "
-                            "application starts.",
-                            size=12,
-                            color=COLORS.text_muted,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
-                    expand=True,
-                ),
+        startup = section(
+            "Startup",
+            self._setting_row(
+                "Reopen the last project",
+                "Opens the project you used last when the app starts.",
                 self.restore_switch,
-            ],
-            spacing=16,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-
-        history_row = ft.Row(
-            controls=[
-                ft.Column(
-                    controls=[
-                        ft.Text("Maximum recent projects", size=13, color=COLORS.text),
-                        ft.Text(
-                            "Older entries drop off the dashboard list. Project folders on disk "
-                            "are never deleted.",
-                            size=12,
-                            color=COLORS.text_muted,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
-                    expand=True,
-                ),
-                ft.Container(width=120, content=self.max_recent_field),
-            ],
-            spacing=16,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-
-        startup_card = card(
-            ft.Column(
-                controls=[
-                    card_header("Startup & history", "Session behavior and recent-project list."),
-                    restore_row,
-                    ft.Divider(height=1, thickness=1, color=COLORS.border),
-                    history_row,
-                ],
-                spacing=14,
-                tight=True,
             ),
-            padding=20,
+        )
+
+        history = section(
+            "Recent projects",
+            self._setting_row(
+                "How many to keep",
+                "Between 1 and 50. Older entries drop off the dashboard list; "
+                "project folders on disk are never deleted.",
+                ft.Container(width=120, content=self.max_recent_field),
+            ),
+            ft.Row(
+                controls=[
+                    ghost_button(
+                        "Clear recent projects",
+                        icon=ft.Icons.DELETE_OUTLINE,
+                        on_click=self.app.request_clear_recents,
+                    ),
+                ],
+            ),
+        )
+
+        footer = ft.Row(
+            controls=[
+                ft.Container(content=self.form_error, expand=True),
+                primary_button(
+                    "Save settings",
+                    icon=ft.Icons.SAVE_OUTLINED,
+                    on_click=self._save,
+                ),
+            ],
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
         info_rows = [
-            ("Application", APP_NAME),
-            ("Version", APP_VERSION),
+            ("Version", f"{APP_NAME} {APP_VERSION}"),
             ("Settings file", str(self.app.settings_store.path)),
             ("Data folder", str(self.app.settings_store.data_dir)),
             ("Theme", "Dark"),
         ]
-        about_card = card(
+        about = section(
+            "About",
+            ft.Text(
+                "Local desktop tools for turning drawn animation into Godot 4 assets.",
+                size=12,
+                color=COLORS.text_muted,
+            ),
             ft.Column(
-                controls=[
-                    card_header("About", "Local desktop tooling for the Godot 4 animation pipeline."),
-                    ft.Column(
-                        controls=[self._info_row(label, value) for label, value in info_rows],
-                        spacing=8,
-                        tight=True,
-                    ),
-                ],
-                spacing=14,
+                controls=[self._info_row(label, value) for label, value in info_rows],
+                spacing=6,
                 tight=True,
             ),
-            padding=20,
         )
 
-        actions = card(
+        surface = card(
             ft.Column(
                 controls=[
-                    self.form_error,
-                    ft.Row(
-                        controls=[
-                            primary_button(
-                                "Save Settings",
-                                icon=ft.Icons.SAVE_OUTLINED,
-                                on_click=self._save,
-                            ),
-                            secondary_button(
-                                "Clear Recent Projects",
-                                icon=ft.Icons.DELETE_OUTLINE,
-                                on_click=self.app.request_clear_recents,
-                            ),
-                        ],
-                        spacing=8,
-                        wrap=True,
-                        run_spacing=8,
-                    ),
+                    locations,
+                    divider(),
+                    startup,
+                    divider(),
+                    history,
+                    divider(),
+                    footer,
                 ],
-                spacing=10,
+                spacing=20,
                 tight=True,
             ),
-            padding=16,
-            bgcolor=COLORS.surface,
+            padding=24,
+            width=SETTINGS_WIDTH,
+        )
+        about_surface = ft.Container(
+            width=SETTINGS_WIDTH,
+            padding=ft.Padding.symmetric(horizontal=24, vertical=4),
+            content=about,
         )
 
-        controls.extend([locations, startup_card, about_card, actions])
+        controls.extend([surface, about_surface])
         return ft.Column(controls=controls, spacing=18, tight=True)
+
+    @staticmethod
+    def _setting_row(title: str, description: str, control: ft.Control) -> ft.Row:
+        return ft.Row(
+            controls=[
+                ft.Column(
+                    controls=[
+                        ft.Text(title, size=13, color=COLORS.text),
+                        ft.Text(description, size=12, color=COLORS.text_muted),
+                    ],
+                    spacing=2,
+                    tight=True,
+                    expand=True,
+                ),
+                control,
+            ],
+            spacing=16,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
 
     @staticmethod
     def _info_row(label: str, value: str) -> ft.Row:
         return ft.Row(
             controls=[
-                ft.Text(label, size=12, color=COLORS.text_muted, width=130),
+                ft.Text(label, size=12, color=COLORS.text_dim, width=110),
                 ft.Text(value, size=12, color=COLORS.text, selectable=True, expand=True),
             ],
             spacing=12,

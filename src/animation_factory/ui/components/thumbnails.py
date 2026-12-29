@@ -14,15 +14,26 @@ _CHECKER_LIGHT = (34, 46, 60, 255)
 _CHECKER_DARK = (24, 33, 44, 255)
 
 
-def render_thumbnail(image: Image.Image, *, size: int = 88, checkerboard: bool = True) -> bytes:
-    """Render ``image`` centered on a square checkerboard as PNG bytes."""
+def render_thumbnail(
+    image: Image.Image,
+    *,
+    size: int = 88,
+    checkerboard: bool = True,
+    transparent: bool = False,
+) -> bytes:
+    """Render ``image`` centered on a square checkerboard as PNG bytes.
+
+    ``transparent=True`` (without a checkerboard) keeps the square clear so the
+    art sits directly on whatever surface shows it, such as a dark stage.
+    """
     rgba = image.convert("RGBA")
     if rgba.width < 1 or rgba.height < 1:
         return b""
     thumb = rgba.copy()
     thumb.thumbnail((size, size), Image.Resampling.LANCZOS)
 
-    canvas = Image.new("RGBA", (size, size), _CHECKER_DARK)
+    fill = (0, 0, 0, 0) if transparent and not checkerboard else _CHECKER_DARK
+    canvas = Image.new("RGBA", (size, size), fill)
     if checkerboard:
         draw = ImageDraw.Draw(canvas)
         cell = max(4, size // 11)

@@ -163,7 +163,7 @@ class ProcessingDialog:
             )
             detail = ft.Text("", size=11, color=COLORS.text_dim, max_lines=2)
             run_button = secondary_button(
-                "Run Stage",
+                "Run stage",
                 icon=ft.Icons.PLAY_ARROW,
                 on_click=partial(self._on_run_stage, stage),
             )
@@ -462,7 +462,7 @@ class ProcessingDialog:
 
         # Preview controls.
         self.update_preview_button = secondary_button(
-            "Update Preview",
+            "Update preview",
             icon=ft.Icons.REFRESH,
             on_click=self._on_refresh_preview_clicked,
         )
@@ -526,13 +526,13 @@ class ProcessingDialog:
             "Close", icon=ft.Icons.CLOSE, on_click=self._on_close_clicked
         )
         self.reset_button = secondary_button(
-            "Reset Processing",
+            "Reset processing",
             icon=ft.Icons.RESTART_ALT,
             on_click=self._on_reset_settings,
             tooltip="Restore default processing settings and clear manual offsets",
         )
         self.run_all_button = primary_button(
-            "Run All Stages",
+            "Run all stages",
             icon=ft.Icons.PLAY_ARROW,
             on_click=self._on_run_all,
         )
@@ -561,12 +561,12 @@ class ProcessingDialog:
         left_column = ft.Column(
             controls=[
                 self._section(
-                    "Background Removal",
+                    "Background removal",
                     "Optional: keep transparency, key out a color, or use AI rembg.",
                     self.bg_section,
                 ),
                 self._section(
-                    "Frame Normalization",
+                    "Frame normalization",
                     "Fixed output canvas with consistent scaling across all frames.",
                     self.norm_section,
                 ),
@@ -585,7 +585,7 @@ class ProcessingDialog:
             ft.Column(
                 controls=[
                     card_header(
-                        "Before / After",
+                        "Before and after",
                         "Original vs. processed preview.",
                         trailing=ft.Row(
                             controls=[
@@ -630,7 +630,7 @@ class ProcessingDialog:
                     self.preview_note,
                     divider(),
                     ft.Text(
-                        "Frames — click a thumbnail to select it",
+                        "Frames (click one to preview it)",
                         size=12,
                         weight=ft.FontWeight.W_600,
                         color=COLORS.text,
@@ -673,8 +673,8 @@ class ProcessingDialog:
         )
         self.dialog = dialog_shell(
             icon=ft.Icons.TUNE,
-            title="Process Frames",
-            subtitle=f"{character_name} / {animation_name} · {len(self._frame_ids)} extracted frames",
+            title="Process frames",
+            subtitle=f"{character_name} / {animation_name}, {len(self._frame_ids)} extracted frames",
             width=980,
             scrollable=False,
             content=ft.Container(
@@ -978,12 +978,12 @@ class ProcessingDialog:
     def _mark_stale(self) -> None:
         if self._preview is not None:
             self.preview_note.value = (
-                "Settings changed — click Update Preview to refresh the result."
+                "Settings changed. Click Update preview to see the new result."
             )
             self.preview_note.color = COLORS.warning
             self.preview_note.visible = True
         else:
-            self.preview_status.value = "Settings changed — click Update Preview."
+            self.preview_status.value = "Settings changed. Click Update preview."
 
     def _on_field_changed(self, _event: object = None) -> None:
         self._mark_stale()
@@ -1199,10 +1199,10 @@ class ProcessingDialog:
             flags.append("clipped by canvas edge")
         if frame.empty:
             flags.append("empty after processing")
-        flag_text = f" · {', '.join(flags)}" if flags else ""
+        flag_text = f". {', '.join(flags).capitalize()}" if flags else ""
         self.frame_meta_label.value = (
-            f"Frame {index + 1} of {len(preview.frames)} · "
-            f"canvas {preview.width}×{preview.height} · "
+            f"Frame {index + 1} of {len(preview.frames)}, "
+            f"canvas {preview.width}×{preview.height}, "
             f"shift ({frame.shift_x:+d}, {frame.shift_y:+d}){flag_text}"
         )
 
@@ -1355,11 +1355,11 @@ class ProcessingDialog:
                     else ""
                 )
                 detail.value = (
-                    f"{status.frame_count} frame{'s' if status.frame_count != 1 else ''} · "
+                    f"{status.frame_count} frame{'s' if status.frame_count != 1 else ''}, "
                     f"{stamp}"
                 )
                 if status.warnings:
-                    detail.value = f"{detail.value} · {status.warnings[0]}"
+                    detail.value = f"{detail.value}. {status.warnings[0]}"
             else:
                 stage_badge.content.value = "Needs run"
                 stage_badge.content.color = COLORS.warning
@@ -1441,7 +1441,7 @@ class ProcessingDialog:
         self._stage_cancel = threading.Event()
         self.progress_row.visible = True
         self.progress_bar.value = 0
-        self.progress_label.value = f"{job_label} — 0%"
+        self.progress_label.value = f"{job_label}: 0%"
         self._clear_error()
         self._clear_feedback()
         self._set_busy_state()
@@ -1529,7 +1529,7 @@ class ProcessingDialog:
         clamped = max(0.0, min(1.0, value))
         self._stage_progress = clamped
         self.progress_bar.value = clamped
-        self.progress_label.value = f"{self._stage_label} — {int(round(clamped * 100))}%"
+        self.progress_label.value = f"{self._stage_label}: {int(round(clamped * 100))}%"
         self.app.page.update()
 
     def _on_cancel_stage(self, _event: object = None) -> None:

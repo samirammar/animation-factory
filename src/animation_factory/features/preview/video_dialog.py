@@ -158,7 +158,7 @@ class VideoExportDialog:
         )
         self.progress_label = ft.Text("", size=12, color=COLORS.text_muted)
         self.cancel_export_button = secondary_button(
-            "Cancel Export", icon=ft.Icons.CLOSE, on_click=self._on_cancel_export
+            "Cancel export", icon=ft.Icons.CLOSE, on_click=self._on_cancel_export
         )
         self.progress_row = ft.Row(
             controls=[
@@ -174,7 +174,7 @@ class VideoExportDialog:
             "Cancel", icon=ft.Icons.CLOSE, on_click=self._on_cancel
         )
         self.export_button = primary_button(
-            "Export Video",
+            "Export video",
             icon=ft.Icons.MOVIE_OUTLINED,
             on_click=self._on_export,
         )
@@ -207,7 +207,7 @@ class VideoExportDialog:
         )
         self.dialog = dialog_shell(
             icon=ft.Icons.MOVIE_OUTLINED,
-            title="Export Video",
+            title="Export video",
             subtitle="Save a review video of this animation's final frames.",
             width=560,
             scrollable=False,
@@ -225,7 +225,7 @@ class VideoExportDialog:
         if self._frame_size is None:
             return f"{scale}×"
         width, height = self._frame_size
-        return f"{scale}× · {width * scale}×{height * scale} px"
+        return f"{scale}×  ({width * scale}×{height * scale} px)"
 
     # ----------------------------------------------------------------- actions
 

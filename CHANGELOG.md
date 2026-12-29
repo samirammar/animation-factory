@@ -7,6 +7,27 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **App-wide redesign** following `docs/design.md`:
+  - Sidebar shows the pipeline as a connected rail, with the open project
+    above it; a breadcrumb top bar carries Save.
+  - Dashboard tracks every animation through the pipeline (imported,
+    processed, quality approved, sheet built, in the Godot export), suggests
+    the next step, and opens an animation in the Studio with one click.
+  - Characters: reference art on a stage, readouts, and a filmstrip of real
+    frame thumbnails per animation (loaded off the UI thread and cached).
+    Pivot, direction and looping use segmented controls in the dialogs.
+  - Frame Editor: large preview of the selection on a stage with
+    previous/next controls, frame grid below, all edit tools in an
+    inspector.
+  - Quality Control: verdict panel with counts, issues grouped by severity
+    and check with plain measured-versus-limit wording, review and
+    thresholds in an inspector; thresholds dialog grouped into sections.
+  - Sprite Sheets: sheet preview on a stage with size readouts; layout,
+    spacing, margins and power-of-two in an inspector.
+  - Godot Export: planned output as a file tree, method and checks in an
+    inspector, recent exports list.
+  - Sentence-case labels and plain wording across views and dialogs;
+    dialogs get a bordered shape and a darker backdrop.
 - **Animation Studio redesign**: screening-room layout with a dark stage,
   floating transport (single play/pause toggle, big timecode), and an
   exposure-sheet timeline that shows the real playback order (ping-pong
@@ -23,6 +44,9 @@ This project follows semantic versioning once public releases begin.
 
 ### Fixed
 
+- The Quality Control verdict panel drew square, clipped corners (Flutter
+  cannot round borders whose sides differ).
+- Character and animation dialog fields only filled half the dialog width.
 - GIF export played at the wrong speed: every frame delay was truncated to
   whole centiseconds (18 fps played at 20 fps, 24 fps at 25 fps). Delays now
   follow the exact cumulative timeline.

@@ -18,30 +18,39 @@ from ...core.project_manager import ProjectError
 from ...processing.errors import ProcessingCancelled, ProcessingError
 from ...processing.image_loader import FILE_PICKER_IMAGE_EXTENSIONS, load_rgba
 from ...ui.components.primitives import (
-    badge,
+    big_number,
     card,
-    card_header,
     compact_text_button,
-    divider,
     empty_state,
+    ghost_button,
     icon_button,
+    inspector,
     page_header,
     primary_button,
     secondary_button,
+    section,
     styled_dropdown,
     styled_text_field,
 )
-from ...ui.components.thumbnails import render_thumbnail
+from ...ui.components.thumbnails import render_studio_frame, render_thumbnail
 from ...ui.theme import COLORS
+from ..preview.state import default_pixel_perfect
 
 if TYPE_CHECKING:
     from ...ui.app import FactoryApp
 
 logger = logging.getLogger(__name__)
 
-TILE_THUMB_SIZE = 104
-GRID_HOST_HEIGHT = 540
-INSPECTOR_WIDTH = 372
+TILE_THUMB_SIZE = 124
+GRID_HOST_HEIGHT = 340
+INSPECTOR_WIDTH = 340
+STAGE_HEIGHT = 500
+PREVIEW_WIDTH = 760
+PREVIEW_HEIGHT = 420
+
+
+def _plural(count: int, word: str = "frame") -> str:
+    return f"{count} {word}{'s' if count != 1 else ''}"
 
 
 class FrameEditorView:
@@ -61,7 +70,35 @@ class FrameEditorView:
         self._dims: dict[str, tuple[int, int]] = {}
         self._tile_cards: dict[str, ft.Container] = {}
         self._tile_checks: dict[str, ft.Checkbox] = {}
+        self._paths: dict[str, Path] = {}
         self._frame_order: list[str] = []
+        self._preview_token = 0
+        # Large preview of the first selected frame, drawn on the stage.
+        self._preview_host = ft.Container(
+            alignment=ft.Alignment.CENTER,
+            content=self._placeholder("Loading frames…"),
+        )
+        self._stage_title = ft.Text("", size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
+        self._stage_detail = ft.Text("", size=12, color=COLORS.text_muted)
+        self._prev_button = ft.IconButton(
+            icon=ft.Icons.CHEVRON_LEFT_ROUNDED,
+            tooltip="Select the previous frame",
+            icon_size=22,
+            icon_color=COLORS.text,
+            disabled_color=COLORS.text_dim,
+            on_click=partial(self._on_step_selection, -1),
+            disabled=True,
+        )
+        self._next_button = ft.IconButton(
+            icon=ft.Icons.CHEVRON_RIGHT_ROUNDED,
+            tooltip="Select the next frame",
+            icon_size=22,
+            icon_color=COLORS.text,
+            disabled_color=COLORS.text_dim,
+            on_click=partial(self._on_step_selection, 1),
+            disabled=True,
+        )
+        self._hud_position = ft.Text("", size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
         self._grid_host = ft.Container(
             height=GRID_HOST_HEIGHT,
             alignment=ft.Alignment.CENTER,
@@ -149,7 +186,7 @@ class FrameEditorView:
             options=[
                 ft.DropdownOption(
                     key=item.id,
-                    text=f"{item.name} · {len(item.frames)} frame{'s' if len(item.frames) != 1 else ''}",
+                    text=f"{item.name} ({_plural(len(item.frames))})",
                 )
                 for item in character.animations
             ],
@@ -180,12 +217,12 @@ class FrameEditorView:
                             message="Create or open a project to edit animation frames.",
                             actions=[
                                 primary_button(
-                                    "New Project",
+                                    "New project",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_project,
                                 ),
                                 secondary_button(
-                                    "Open Project",
+                                    "Open project",
                                     icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                                     on_click=self.app.request_open_project,
                                 ),
@@ -212,7 +249,7 @@ class FrameEditorView:
                             message="Create a character and import frames before editing.",
                             actions=[
                                 primary_button(
-                                    "New Character",
+                                    "New character",
                                     icon=ft.Icons.ADD,
                                     on_click=self.app.request_new_character,
                                 ),
@@ -247,7 +284,7 @@ class FrameEditorView:
                             message="Create an animation and import frames to start editing.",
                             actions=[
                                 primary_button(
-                                    "New Animation",
+                                    "New animation",
                                     icon=ft.Icons.ADD,
                                     on_click=partial(
                                         self.app.request_new_animation, character.id
@@ -286,7 +323,7 @@ class FrameEditorView:
                 header_actions.append(undo_button)
                 empty_actions.append(
                     secondary_button(
-                        "Undo Last Edit",
+                        "Undo last edit",
                         icon=ft.Icons.UNDO,
                         on_click=self._on_undo,
                     )
@@ -294,7 +331,7 @@ class FrameEditorView:
             empty_actions.extend(
                 [
                     primary_button(
-                        "Import Frames",
+                        "Import frames",
                         icon=ft.Icons.FILE_UPLOAD_OUTLINED,
                         on_click=partial(
                             self.app.request_import_frames,
@@ -391,58 +428,11 @@ class FrameEditorView:
         )
         header = page_header(
             "Frame Editor",
-            "Non-destructive thumbnail workspace. Edits are written as versioned blobs; "
-            "extracted source frames are never modified.",
+            "Edits are saved as new versions. Extracted source frames are never changed.",
             actions=[undo_button, redo_button],
         )
-
-        grid_card = card(
-            ft.Column(
-                controls=[
-                    card_header(
-                        "Frames",
-                        "Drag tiles to reorder, or select one and use the arrow buttons "
-                        "in the Inspector (keyboard-accessible fallback).",
-                        trailing=ft.Row(
-                            controls=[
-                                compact_text_button(
-                                    "Select All", on_click=self._on_select_all
-                                ),
-                                compact_text_button(
-                                    "Clear",
-                                    on_click=self._on_clear_selection,
-                                    color=COLORS.text_muted,
-                                ),
-                            ],
-                            spacing=2,
-                            tight=True,
-                        ),
-                    ),
-                    self._grid_host,
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=14,
-            expand=True,
-        )
-        inspector_card = card(
-            ft.Column(
-                controls=[
-                    card_header(
-                        "Inspector",
-                        "Operations apply to all selected frames.",
-                    ),
-                    self._inspector_host,
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=14,
-            width=INSPECTOR_WIDTH,
-        )
         workspace = ft.Row(
-            controls=[grid_card, inspector_card],
+            controls=[self._build_work_area(), self._inspector_rail()],
             spacing=16,
             vertical_alignment=ft.CrossAxisAlignment.START,
         )
@@ -453,6 +443,122 @@ class FrameEditorView:
         )
         self._schedule_load()
         return root
+
+    def _build_hud(self) -> ft.Control:
+        return ft.Container(
+            content=ft.Row(
+                controls=[
+                    self._prev_button,
+                    ft.Container(
+                        content=self._hud_position,
+                        width=64,
+                        alignment=ft.Alignment.CENTER,
+                    ),
+                    self._next_button,
+                ],
+                spacing=2,
+                tight=True,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            bgcolor=COLORS.hud,
+            blur=ft.Blur(14, 14),
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=40,
+            padding=ft.Padding.only(left=8, right=8, top=4, bottom=4),
+            shadow=ft.BoxShadow(blur_radius=24, color=COLORS.shadow, offset=ft.Offset(0, 8)),
+        )
+
+    def _build_work_area(self) -> ft.Control:
+        """Stage (large preview of the selection) joined to the frame grid."""
+        stage_area = ft.Container(
+            height=STAGE_HEIGHT,
+            gradient=ft.RadialGradient(
+                center=ft.Alignment(0, 0.55),
+                radius=0.95,
+                colors=[COLORS.stage_glow, COLORS.stage],
+            ),
+            border_radius=ft.BorderRadius.only(top_left=14, top_right=14),
+            content=ft.Stack(
+                controls=[
+                    ft.Container(
+                        content=self._preview_host,
+                        left=0,
+                        right=0,
+                        top=44,
+                        bottom=60,
+                        alignment=ft.Alignment.CENTER,
+                    ),
+                    ft.Container(
+                        content=ft.Column(
+                            controls=[self._stage_title, self._stage_detail],
+                            spacing=2,
+                            tight=True,
+                        ),
+                        left=18,
+                        top=14,
+                        right=18,
+                    ),
+                    ft.Container(
+                        content=ft.Row(
+                            controls=[self._build_hud()],
+                            alignment=ft.MainAxisAlignment.CENTER,
+                        ),
+                        left=0,
+                        right=0,
+                        bottom=12,
+                    ),
+                ],
+                expand=True,
+            ),
+        )
+        grid_area = ft.Container(
+            content=ft.Column(
+                controls=[
+                    ft.Row(
+                        controls=[
+                            ft.Text(
+                                "Frames",
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=COLORS.text,
+                            ),
+                            ft.Text(
+                                "Drag to reorder. Tick several to edit them together.",
+                                size=12,
+                                color=COLORS.text_dim,
+                                expand=True,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            compact_text_button("Select all", on_click=self._on_select_all),
+                            compact_text_button(
+                                "Clear",
+                                on_click=self._on_clear_selection,
+                                color=COLORS.text_muted,
+                            ),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self._grid_host,
+                ],
+                spacing=8,
+                tight=True,
+            ),
+            bgcolor=COLORS.surface,
+            padding=ft.Padding.only(left=16, right=16, top=12, bottom=14),
+            border_radius=ft.BorderRadius.only(bottom_left=14, bottom_right=14),
+            border=ft.Border.only(top=ft.BorderSide(1, COLORS.border)),
+        )
+        return ft.Container(
+            content=ft.Column(controls=[stage_area, grid_area], spacing=0, tight=True),
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=14,
+            expand=True,
+        )
+
+    def _inspector_rail(self) -> ft.Control:
+        return inspector(self._inspector_host, width=INSPECTOR_WIDTH)
 
     def _go_characters(self, _event: object = None) -> None:
         self.app.navigate("characters")
@@ -488,13 +594,14 @@ class FrameEditorView:
 
     def _load_thumbs(
         self, cancel: threading.Event
-    ) -> tuple[dict[str, bytes], dict[str, tuple[int, int]], list[str]]:
+    ) -> tuple[dict[str, bytes], dict[str, tuple[int, int]], list[str], dict[str, Path]]:
         bundle = processing_service.load_source_bundle(
             self.project, self.character.id, self.animation.id
         )
         thumbs: dict[str, bytes] = {}
         dims: dict[str, tuple[int, int]] = {}
         order: list[str] = []
+        paths: dict[str, Path] = {}
         for frame in bundle.frames:
             if cancel.is_set():
                 raise ProcessingCancelled("Cancelled")
@@ -504,11 +611,12 @@ class FrameEditorView:
             )
             dims[frame.id] = (image.width, image.height)
             order.append(frame.id)
-        return thumbs, dims, order
+            paths[frame.id] = frame.path
+        return thumbs, dims, order, paths
 
     async def _load_task(self, token: int, cancel: threading.Event) -> None:
         try:
-            thumbs, dims, order = await asyncio.to_thread(self._load_thumbs, cancel)
+            thumbs, dims, order, paths = await asyncio.to_thread(self._load_thumbs, cancel)
         except ProcessingCancelled:
             return
         except (ProjectError, ProcessingError, ValueError) as exc:
@@ -528,9 +636,12 @@ class FrameEditorView:
         self._thumbs = thumbs
         self._dims = dims
         self._frame_order = order
+        self._paths = paths
         self._build_grid()
         self._inspector_host.content = self._build_inspector()
+        self._sync_stage()
         self.app.page.update()
+        self._schedule_preview()
 
     def _handle_load_error(self, message: str) -> None:
         self._loading = False
@@ -552,12 +663,116 @@ class FrameEditorView:
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         )
         self._inspector_host.content = self._placeholder(
-            "Inspector is unavailable until frames load."
+            "Editing is unavailable until the frames load."
         )
+        self._preview_host.content = self._placeholder("The frames could not be loaded.")
+        self._stage_title.value = ""
+        self._stage_detail.value = ""
         self.app.page.update()
 
     def _on_retry(self, _event: object = None) -> None:
         self.app.refresh()
+
+    # ---------------------------------------------------------------- preview
+
+    def _frame_flags(self, animation: Animation, frame_id: str) -> list[str]:
+        meta = animation.frame_meta.get(frame_id)
+        flags: list[str] = []
+        if meta is not None and meta.edited_path:
+            flags.append("edited")
+        offset = animation.processing.alignment.frame_offsets.get(frame_id)
+        if offset is not None:
+            flags.append(f"offset {offset.x}, {offset.y} px")
+        if meta is not None and meta.pivot_override is not None:
+            flags.append(f"pivot {meta.pivot_override.mode.label.lower()}")
+        return flags
+
+    def _sync_stage(self) -> None:
+        """Update the stage caption and the previous/next buttons."""
+        selected = self._selected_ids()
+        total = len(self._frame_order)
+        if not selected or self.animation is None:
+            self._stage_title.value = "No frame selected"
+            self._stage_detail.value = "Click a frame below to see it here."
+            self._hud_position.value = f"– / {total}"
+            self._prev_button.disabled = total == 0
+            self._next_button.disabled = total == 0
+            return
+        primary = selected[0]
+        index = self._frame_order.index(primary)
+        dims = self._dims.get(primary)
+        title = f"Frame {index + 1}"
+        if len(selected) > 1:
+            title += f" and {_plural(len(selected) - 1, 'other')}"
+        parts: list[str] = []
+        if dims:
+            parts.append(f"{dims[0]}×{dims[1]} px")
+        parts.extend(self._frame_flags(self.animation, primary))
+        self._stage_title.value = title
+        self._stage_detail.value = ", ".join(parts)
+        self._hud_position.value = f"{index + 1} / {total}"
+        self._prev_button.disabled = index <= 0
+        self._next_button.disabled = index >= total - 1
+
+    def _on_step_selection(self, delta: int, _event: object = None) -> None:
+        if self.session is None or not self._frame_order:
+            return
+        selected = self._selected_ids()
+        if selected:
+            index = self._frame_order.index(selected[0]) + delta
+        else:
+            index = 0 if delta > 0 else len(self._frame_order) - 1
+        if not 0 <= index < len(self._frame_order):
+            return
+        self.session.selected_ids = [self._frame_order[index]]
+        self._refresh_selection_ui()
+
+    def _schedule_preview(self) -> None:
+        if self._disposed:
+            return
+        self._preview_token += 1
+        token = self._preview_token
+        selected = self._selected_ids()
+        path = self._paths.get(selected[0]) if selected else None
+        if path is None:
+            self._preview_host.content = self._placeholder("Select a frame to preview it.")
+            self.app.page.update()
+            return
+        self.app.page.run_task(self._preview_task, token, path)
+
+    @staticmethod
+    def _render_preview(path: Path) -> bytes:
+        image = load_rgba(path)
+        return render_studio_frame(
+            image,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            pixel_perfect=default_pixel_perfect(image.width, image.height),
+            stage=True,
+        )
+
+    async def _preview_task(self, token: int, path: Path) -> None:
+        try:
+            data = await asyncio.to_thread(self._render_preview, path)
+        except Exception as exc:  # display boundary; keep the editor usable
+            logger.warning("Frame Editor preview failed for %s: %s", path, exc)
+            if self._disposed or token != self._preview_token:
+                return
+            self._preview_host.content = self._placeholder(
+                f"This frame could not be drawn: {exc}"
+            )
+            self.app.page.update()
+            return
+        if self._disposed or token != self._preview_token:
+            return
+        self._preview_host.content = ft.Image(
+            src=data,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            fit=ft.BoxFit.CONTAIN,
+            gapless_playback=True,
+        )
+        self.app.page.update()
 
     # ------------------------------------------------------------------ grid
 
@@ -583,7 +798,7 @@ class FrameEditorView:
         self._grid_host.content = ft.GridView(
             expand=True,
             max_extent=154,
-            child_aspect_ratio=0.72,
+            child_aspect_ratio=0.9,
             spacing=10,
             run_spacing=10,
             controls=tiles,
@@ -605,22 +820,18 @@ class FrameEditorView:
             height=26,
             active_color=COLORS.accent,
             on_change=partial(self._on_tile_check, frame_id),
+            tooltip="Add to selection",
         )
         flags: list[ft.Control] = []
         if meta is not None and meta.edited_path:
-            flags.append(ft.Text("edited", size=9, color=COLORS.accent))
+            flags.append(ft.Icon(ft.Icons.EDIT_OUTLINED, size=13, color=COLORS.text_muted, tooltip="Edited image"))
         if frame_id in animation.processing.alignment.frame_offsets:
-            flags.append(ft.Text("offset", size=9, color=COLORS.info))
+            flags.append(ft.Icon(ft.Icons.OPEN_WITH, size=13, color=COLORS.text_muted, tooltip="Has its own offset"))
         if meta is not None and meta.pivot_override is not None:
-            flags.append(ft.Text("pivot", size=9, color=COLORS.purple))
+            flags.append(ft.Icon(ft.Icons.CENTER_FOCUS_WEAK, size=13, color=COLORS.text_muted, tooltip="Has its own pivot"))
         tile = ft.Container(
             width=140,
             padding=8,
-            bgcolor=COLORS.surface_alt,
-            border=ft.Border.all(
-                2 if selected else 1,
-                COLORS.accent if selected else COLORS.border,
-            ),
             border_radius=10,
             on_click=partial(self._on_tile_click, frame_id),
             content=ft.Column(
@@ -634,27 +845,27 @@ class FrameEditorView:
                     ),
                     ft.Row(
                         controls=[
+                            checkbox,
                             ft.Text(
-                                f"#{index + 1}",
-                                size=11,
+                                f"{index + 1}",
+                                size=12,
                                 weight=ft.FontWeight.W_600,
                                 color=COLORS.text,
+                                tooltip=f"Frame {index + 1}, {dims_text} px",
                             ),
                             ft.Container(expand=True),
-                            ft.Text(dims_text, size=9, color=COLORS.text_dim),
+                            *flags,
                         ],
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    ft.Row(
-                        controls=[checkbox, *flags],
                         spacing=4,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                 ],
-                spacing=3,
+                spacing=4,
                 tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         )
+        self._style_tile(tile, selected)
         self._tile_cards[frame_id] = tile
         self._tile_checks[frame_id] = checkbox
         draggable = ft.Draggable(
@@ -740,15 +951,22 @@ class FrameEditorView:
         selected = set(self.session.selected_ids)
         for frame_id, tile in self._tile_cards.items():
             is_selected = frame_id in selected
-            tile.border = ft.Border.all(
-                2 if is_selected else 1,
-                COLORS.accent if is_selected else COLORS.border,
-            )
+            self._style_tile(tile, is_selected)
             checkbox = self._tile_checks.get(frame_id)
             if checkbox is not None:
                 checkbox.value = is_selected
         self._inspector_host.content = self._build_inspector()
+        self._sync_stage()
         self.app.page.update()
+        self._schedule_preview()
+
+    @staticmethod
+    def _style_tile(tile: ft.Container, selected: bool) -> None:
+        tile.border = ft.Border.all(
+            2 if selected else 1,
+            COLORS.accent if selected else COLORS.border,
+        )
+        tile.bgcolor = COLORS.accent_soft if selected else COLORS.surface_alt
 
     # ---------------------------------------------------------------- operations
 
@@ -1088,126 +1306,132 @@ class FrameEditorView:
         if primary_dims is None and meta is not None and meta.width and meta.height:
             primary_dims = (meta.width, meta.height)
 
-        summary = ft.Row(
-            controls=[
-                badge(
-                    f"{count} frame{'s' if count != 1 else ''} selected",
-                    color=COLORS.accent,
-                    bgcolor=COLORS.accent_soft,
-                ),
-                ft.Text(
-                    f"Frame #{primary_index + 1}"
-                    + (
-                        f" · {primary_dims[0]}×{primary_dims[1]}"
-                        if primary_dims and count == 1
-                        else ""
-                    ),
-                    size=12,
-                    color=COLORS.text_muted,
-                ),
-            ],
-            spacing=8,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
+        detail = f"Frame {primary_index + 1}"
+        if count > 1:
+            detail = f"Frames {', '.join(str(self._frame_order.index(fid) + 1) for fid in selected[:6])}"
+            if count > 6:
+                detail += f" and {count - 6} more"
+        elif primary_dims:
+            detail += f", {primary_dims[0]}×{primary_dims[1]} px"
 
-        controls: list[ft.Control] = [summary]
+        def wide(button: ft.Control) -> ft.Control:
+            button.expand = True
+            return button
 
         # Order fallback (keyboard-accessible alternative to drag-and-drop).
         can_move = count == 1
         move_up = icon_button(
-            ft.Icons.ARROW_UPWARD,
-            tooltip="Move frame earlier (order fallback)",
+            ft.Icons.ARROW_BACK,
+            tooltip="Move frame earlier",
             on_click=partial(self._on_move_selected, -1),
             disabled=not can_move or primary_index <= 0,
         )
         move_down = icon_button(
-            ft.Icons.ARROW_DOWNWARD,
-            tooltip="Move frame later (order fallback)",
+            ft.Icons.ARROW_FORWARD,
+            tooltip="Move frame later",
             on_click=partial(self._on_move_selected, 1),
             disabled=not can_move or primary_index >= len(animation.frames) - 1,
         )
-        controls.append(
+        selection_section = section(
+            "Selection",
             ft.Row(
                 controls=[
-                    ft.Text("Order", size=11, color=COLORS.text_dim, expand=True),
+                    big_number(count, "frame selected" if count == 1 else "frames selected"),
+                    ft.Container(expand=True),
                     move_up,
                     move_down,
                 ],
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
+                spacing=2,
+                vertical_alignment=ft.CrossAxisAlignment.END,
+            ),
+            ft.Text(detail, size=12, color=COLORS.text_muted),
+            note=None if can_move else "Select one frame to move it with the arrows.",
         )
-        controls.append(divider())
 
-        controls.append(
+        frame_section = section(
+            "Frame",
             ft.Row(
                 controls=[
-                    secondary_button(
-                        "Duplicate",
-                        icon=ft.Icons.CONTENT_COPY_OUTLINED,
-                        on_click=self._on_duplicate,
+                    wide(
+                        secondary_button(
+                            "Duplicate",
+                            icon=ft.Icons.CONTENT_COPY_OUTLINED,
+                            on_click=self._on_duplicate,
+                            tooltip="Insert a copy after each selected frame",
+                        )
                     ),
-                    secondary_button(
-                        "Replace",
-                        icon=ft.Icons.FILE_UPLOAD_OUTLINED,
-                        on_click=self._on_replace,
-                        tooltip="Replace selected frame image files",
+                    wide(
+                        secondary_button(
+                            "Replace",
+                            icon=ft.Icons.FILE_UPLOAD_OUTLINED,
+                            on_click=self._on_replace,
+                            tooltip="Replace selected frame image files",
+                        )
                     ),
                 ],
                 spacing=6,
-            )
-        )
-        controls.append(
+            ),
             ft.Row(
                 controls=[
-                    secondary_button(
-                        "Delete",
-                        icon=ft.Icons.DELETE_OUTLINE,
-                        on_click=self._on_delete,
-                        tooltip="Remove selected frames from the animation (undoable; files kept)",
+                    wide(
+                        secondary_button(
+                            "Restore",
+                            icon=ft.Icons.RESTORE,
+                            on_click=self._on_restore_original,
+                            tooltip="Discard image edits for selected frames (extracted source is untouched)",
+                        )
                     ),
-                    secondary_button(
-                        "Restore Original",
-                        icon=ft.Icons.RESTORE,
-                        on_click=self._on_restore_original,
-                        tooltip="Discard image edits for selected frames (extracted source is untouched)",
+                    wide(
+                        ghost_button(
+                            "Delete",
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            on_click=self._on_delete,
+                            tooltip="Remove selected frames from the animation (undoable; files kept)",
+                            color=COLORS.error,
+                        )
                     ),
                 ],
                 spacing=6,
-            )
+            ),
         )
-        controls.append(divider())
 
         # Transforms.
-        controls.append(
-            ft.Text(
-                "TRANSFORM", size=10, weight=ft.FontWeight.W_600, color=COLORS.text_dim
+        def tool(icon: ft.IconData, tooltip: str, handler: object) -> ft.Control:
+            return ft.Container(
+                content=icon_button(icon, tooltip=tooltip, on_click=handler, color=COLORS.text),
+                expand=True,
+                alignment=ft.Alignment.CENTER,
             )
-        )
-        controls.append(
-            ft.Row(
+
+        tool_divider = ft.Container(width=1, height=20, bgcolor=COLORS.border_strong)
+        toolbar = ft.Container(
+            content=ft.Row(
                 controls=[
-                    secondary_button(
-                        "Rotate Left",
-                        icon=ft.Icons.ROTATE_LEFT,
-                        on_click=self._on_rotate_left,
-                    ),
-                    secondary_button(
-                        "Rotate Right",
-                        icon=ft.Icons.ROTATE_RIGHT,
-                        on_click=self._on_rotate_right,
-                    ),
+                    tool(ft.Icons.ROTATE_LEFT, "Rotate 90° left", self._on_rotate_left),
+                    tool(ft.Icons.ROTATE_RIGHT, "Rotate 90° right", self._on_rotate_right),
+                    tool_divider,
+                    tool(ft.Icons.SWAP_HORIZ, "Flip horizontally", self._on_flip_horizontal),
+                    tool(ft.Icons.SWAP_VERT, "Flip vertically", self._on_flip_vertical),
                 ],
-                spacing=6,
-            )
+                spacing=0,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            bgcolor=COLORS.surface_alt,
+            border=ft.Border.all(1, COLORS.border_strong),
+            border_radius=9,
+            padding=ft.Padding.symmetric(horizontal=4, vertical=2),
         )
         self.angle_field = styled_text_field(
-            label="Custom angle (CCW°)",
+            label="Angle, counter-clockwise (°)",
             value="45",
             keyboard_type=ft.KeyboardType.NUMBER,
             on_submit=self._on_rotate_custom,
             expand=True,
+            dense=True,
         )
-        controls.append(
+        transform_section = section(
+            "Rotate and flip",
+            toolbar,
             ft.Row(
                 controls=[
                     self.angle_field,
@@ -1219,130 +1443,69 @@ class FrameEditorView:
                 ],
                 spacing=6,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
+            ),
         )
-        controls.append(
-            ft.Row(
-                controls=[
-                    secondary_button(
-                        "Flip Horizontal",
-                        icon=ft.Icons.SWAP_HORIZ,
-                        on_click=self._on_flip_horizontal,
-                    ),
-                    secondary_button(
-                        "Flip Vertical",
-                        icon=ft.Icons.SWAP_VERT,
-                        on_click=self._on_flip_vertical,
-                    ),
-                ],
-                spacing=6,
-            )
-        )
-        controls.append(divider())
 
         # Crop.
-        controls.append(
-            ft.Text("CROP", size=10, weight=ft.FontWeight.W_600, color=COLORS.text_dim)
-        )
         crop_prefill = (
             ("0", "0", str(primary_dims[0]), str(primary_dims[1]))
             if count == 1 and primary_dims
             else ("0", "0", "", "")
         )
-        self.crop_left_field = styled_text_field(
-            label="Left (px)",
-            value=crop_prefill[0],
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
+
+        def number_field(label: str, value: str) -> ft.TextField:
+            return styled_text_field(
+                label=label,
+                value=value,
+                keyboard_type=ft.KeyboardType.NUMBER,
+                on_change=self._on_field_changed,
+                expand=True,
+                dense=True,
+            )
+
+        self.crop_left_field = number_field("Left (px)", crop_prefill[0])
+        self.crop_top_field = number_field("Top (px)", crop_prefill[1])
+        self.crop_right_field = number_field("Right (px)", crop_prefill[2])
+        self.crop_bottom_field = number_field("Bottom (px)", crop_prefill[3])
+        crop_section = section(
+            "Crop",
+            ft.Row(controls=[self.crop_left_field, self.crop_top_field], spacing=6),
+            ft.Row(controls=[self.crop_right_field, self.crop_bottom_field], spacing=6),
+            ft.Row(
+                controls=[
+                    ft.Text(
+                        "Right and bottom edges are not included.",
+                        size=11,
+                        color=COLORS.text_dim,
+                        expand=True,
+                    ),
+                    secondary_button(
+                        "Apply crop", icon=ft.Icons.CROP, on_click=self._on_apply_crop
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
         )
-        self.crop_top_field = styled_text_field(
-            label="Top (px)",
-            value=crop_prefill[1],
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
-        )
-        self.crop_right_field = styled_text_field(
-            label="Right (exclusive px)",
-            value=crop_prefill[2],
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
-        )
-        self.crop_bottom_field = styled_text_field(
-            label="Bottom (exclusive px)",
-            value=crop_prefill[3],
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
-        )
-        controls.extend(
-            [
-                ft.Row(
-                    controls=[self.crop_left_field, self.crop_top_field], spacing=6
-                ),
-                ft.Row(
-                    controls=[self.crop_right_field, self.crop_bottom_field], spacing=6
-                ),
-                ft.Row(
-                    controls=[
-                        secondary_button(
-                            "Apply Crop", icon=ft.Icons.CROP, on_click=self._on_apply_crop
-                        )
-                    ],
-                    alignment=ft.MainAxisAlignment.END,
-                ),
-            ]
-        )
-        controls.append(divider())
 
         # Offsets.
-        controls.append(
-            ft.Text(
-                "FRAME OFFSET", size=10, weight=ft.FontWeight.W_600, color=COLORS.text_dim
-            )
-        )
-        self.offset_x_field = styled_text_field(
-            label="Offset X (px)",
-            value=str(offset.x if offset else 0),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
-        )
-        self.offset_y_field = styled_text_field(
-            label="Offset Y (px)",
-            value=str(offset.y if offset else 0),
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
-        )
-        controls.append(
-            ft.Row(controls=[self.offset_x_field, self.offset_y_field], spacing=6)
-        )
-        controls.append(
+        self.offset_x_field = number_field("X (px)", str(offset.x if offset else 0))
+        self.offset_y_field = number_field("Y (px)", str(offset.y if offset else 0))
+        offset_section = section(
+            "Offset",
+            ft.Row(controls=[self.offset_x_field, self.offset_y_field], spacing=6),
             ft.Row(
                 controls=[
                     secondary_button(
-                        "Apply Offset",
-                        icon=ft.Icons.TUNE,
+                        "Apply offset",
+                        icon=ft.Icons.OPEN_WITH,
                         on_click=self._on_apply_offsets,
                     )
                 ],
                 alignment=ft.MainAxisAlignment.END,
-            )
+            ),
         )
-        controls.append(divider())
 
         # Pivot override.
-        controls.append(
-            ft.Text(
-                "PER-FRAME PIVOT OVERRIDE",
-                size=10,
-                weight=ft.FontWeight.W_600,
-                color=COLORS.text_dim,
-            )
-        )
         override = meta.pivot_override if meta is not None else None
         has_override = override is not None or any(
             (animation.frame_meta.get(fid).pivot_override is not None)
@@ -1350,7 +1513,7 @@ class FrameEditorView:
             if animation.frame_meta.get(fid) is not None
         )
         self.pivot_checkbox = ft.Checkbox(
-            label="Override pivot for selection",
+            label="Use its own pivot",
             value=has_override,
             active_color=COLORS.accent,
             label_style=ft.TextStyle(size=12, color=COLORS.text),
@@ -1358,27 +1521,20 @@ class FrameEditorView:
         )
         pivot_value = override or animation.processing.alignment.pivot
         self.pivot_mode_dropdown = styled_dropdown(
-            label="Pivot mode",
+            label="Pivot",
             value=pivot_value.mode.value,
             options=[
                 ft.DropdownOption(key=mode.value, text=mode.label)
                 for mode in PivotMode
             ],
             on_select=self._on_pivot_mode_changed,
-        )
-        self.pivot_x_field = styled_text_field(
-            label="Pivot X (0–1)",
-            value=f"{pivot_value.x:.3f}" if pivot_value.x is not None else "0.5",
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
             expand=True,
         )
-        self.pivot_y_field = styled_text_field(
-            label="Pivot Y (0–1)",
-            value=f"{pivot_value.y:.3f}" if pivot_value.y is not None else "0.0",
-            keyboard_type=ft.KeyboardType.NUMBER,
-            on_change=self._on_field_changed,
-            expand=True,
+        self.pivot_x_field = number_field(
+            "X (0–1)", f"{pivot_value.x:.3f}" if pivot_value.x is not None else "0.5"
+        )
+        self.pivot_y_field = number_field(
+            "Y (0–1)", f"{pivot_value.y:.3f}" if pivot_value.y is not None else "0.0"
         )
         self.pivot_custom_row = ft.Row(
             controls=[self.pivot_x_field, self.pivot_y_field],
@@ -1386,28 +1542,46 @@ class FrameEditorView:
             visible=pivot_value.mode is PivotMode.CUSTOM,
         )
         self.pivot_controls_body = ft.Column(
-            controls=[self.pivot_mode_dropdown, self.pivot_custom_row],
+            controls=[ft.Row(controls=[self.pivot_mode_dropdown]), self.pivot_custom_row],
             spacing=6,
             tight=True,
             visible=has_override,
         )
-        controls.extend(
-            [
-                self.pivot_checkbox,
-                self.pivot_controls_body,
-                ft.Row(
-                    controls=[
-                        secondary_button(
-                            "Apply Pivot",
-                            icon=ft.Icons.CENTER_FOCUS_STRONG,
-                            on_click=self._on_apply_pivot,
-                        )
-                    ],
-                    alignment=ft.MainAxisAlignment.END,
-                ),
-            ]
+        pivot_section = section(
+            "Pivot",
+            self.pivot_checkbox,
+            self.pivot_controls_body,
+            ft.Row(
+                controls=[
+                    secondary_button(
+                        "Apply pivot",
+                        icon=ft.Icons.CENTER_FOCUS_STRONG,
+                        on_click=self._on_apply_pivot,
+                    )
+                ],
+                alignment=ft.MainAxisAlignment.END,
+            ),
+            note="Without its own pivot a frame uses the animation's pivot.",
         )
-        return ft.Column(controls=controls, spacing=8, tight=True)
+
+        spacer = ft.Container(height=4)
+        return ft.Column(
+            controls=[
+                selection_section,
+                spacer,
+                frame_section,
+                spacer,
+                transform_section,
+                spacer,
+                crop_section,
+                spacer,
+                offset_section,
+                spacer,
+                pivot_section,
+            ],
+            spacing=14,
+            tight=True,
+        )
 
     def _on_field_changed(self, _event: object = None) -> None:
         # Field edits only mark their own error present; validation happens on apply.
@@ -1418,6 +1592,7 @@ class FrameEditorView:
     def dispose(self) -> None:
         self._disposed = True
         self._load_token += 1
+        self._preview_token += 1
         if self._load_cancel is not None:
             self._load_cancel.set()
             self._load_cancel = None

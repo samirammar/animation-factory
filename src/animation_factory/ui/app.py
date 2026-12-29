@@ -750,7 +750,7 @@ class FactoryApp:
                 "The character and its animation definitions are removed from the project. "
                 "Reference images and working files stay on disk; files are never deleted."
             ),
-            confirm_label="Delete Character",
+            confirm_label="Delete character",
             on_confirm=delete,
             danger=True,
         ).open()
@@ -863,7 +863,7 @@ class FactoryApp:
                 f"The animation is removed from '{character.name}'. Generated working files "
                 "stay on disk; source images are never deleted."
             ),
-            confirm_label="Delete Animation",
+            confirm_label="Delete animation",
             on_confirm=delete,
             danger=True,
         ).open()

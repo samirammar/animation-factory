@@ -15,10 +15,81 @@ def main(page: ft.Page) -> None:
     FactoryApp(page, settings_store=SettingsStore()).start()
 
 
+def build_command(argv: list[str]) -> int:
+    """``komaya build RECIPE --project DIR``: run one clip without the window."""
+    import logging
+    import sys
+    from pathlib import Path
+
+    from .core import pipeline_service
+    from .core.generation_service import GenerationError, make_generator
+    from .core.project_manager import ProjectError, ProjectManager
+    from .utils.files import slugify
+
+    parser = argparse.ArgumentParser(
+        prog="komaya build",
+        description=(
+            "Generate, process, check and export one animation clip from a recipe. "
+            "Uses the image route chosen in Settings. Never approves the result."
+        ),
+    )
+    parser.add_argument("recipe", help="clip recipe (.json)")
+    parser.add_argument(
+        "--project", required=True,
+        help="project folder; created (with the recipe's character) if it does not exist",
+    )
+    parser.add_argument("--no-generate", action="store_true", help="only use frames already on disk")
+    parser.add_argument("--regenerate", action="store_true", help="generate every frame again")
+    parser.add_argument("--no-export", action="store_true", help="stop after the quality check")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+
+    def say(message: str) -> None:
+        print(message, flush=True)
+
+    store = SettingsStore()
+    manager = ProjectManager(store)
+    try:
+        recipe, base = pipeline_service.load_recipe(args.recipe)
+        folder = Path(args.project).expanduser().resolve()
+        # New projects get a slugged folder name, so look there too on a rerun.
+        existing = [
+            path for path in (folder, folder.parent / slugify(folder.name))
+            if (path / "project.json").is_file()
+        ]
+        if existing:
+            project = manager.open_project(existing[0])
+        else:
+            project = manager.create_project(folder.name, parent_dir=folder.parent)
+        say(f"Project: {project.directory}")
+        generation = store.settings.generation
+        generator = None if args.no_generate else make_generator(generation, store.data_dir)
+        result = pipeline_service.run_pipeline(
+            manager, project, recipe, base, generator,
+            attempts=generation.max_attempts,
+            regenerate=args.regenerate,
+            export=not args.no_export,
+            log=say,
+        )
+    except (GenerationError, ProjectError) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    say(result.summary())
+    return 0
+
+
 def cli(argv: list[str] | None = None) -> None:
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["build"]:
+        raise SystemExit(build_command(args[1:]))
     parser = argparse.ArgumentParser(
         prog="animation-factory",
-        description="Komaya: turn drawn animation frames into Godot 4 assets.",
+        description=(
+            "Komaya: turn drawn animation frames into Godot 4 assets. "
+            "Run 'komaya build --help' to process a clip without the window."
+        ),
     )
     parser.add_argument(
         "--version",

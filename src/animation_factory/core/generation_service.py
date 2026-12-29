@@ -24,6 +24,8 @@ import json
 import logging
 import mimetypes
 import os
+import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -52,7 +54,7 @@ MODEL_EXAMPLES: dict[ImageProvider, str] = {
 BROWSER_PROFILE_FOLDER = "browser-profile"
 BROWSER_NEEDS_PLAYWRIGHT = (
     "The browser route needs the Playwright package. Install it with "
-    "'uv add playwright', then restart the app."
+    "'uv sync', then restart the app."
 )
 REQUEST_TIMEOUT_S = 300.0
 
@@ -409,12 +411,51 @@ class BrowserGenerator:
         return to_png(base64.b64decode(data_url.split(",", 1)[1]))
 
     def sign_in(self) -> None:
-        """Open the profile on Gemini and wait until the user closes the window."""
-        with _sync_playwright()() as pw:
-            context = self._launch(pw)
-            page = context.pages[0] if context.pages else context.new_page()
-            page.goto(self.url)
-            context.wait_for_event("close", timeout=0)
+        """Open plain Chrome on this profile and wait until the user closes it.
+
+        Sign-in deliberately happens in a normal Chrome window, not one driven
+        by Playwright: Google refuses sign-in from automated browsers, and the
+        user should type their password into real Chrome themselves. The
+        saved session is then reused by :meth:`generate`.
+        """
+        chrome = find_chrome()
+        if chrome is None:
+            raise GenerationError("Google Chrome was not found. Install Chrome, then try again.")
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            process = subprocess.Popen(  # noqa: S603 - fixed executable and arguments
+                [
+                    chrome,
+                    f"--user-data-dir={self.profile_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    self.url,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise GenerationError(f"Could not start Google Chrome: {exc}") from exc
+        process.wait()
+
+
+_CHROME_PATHS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+)
+
+
+def find_chrome() -> str | None:
+    for path in _CHROME_PATHS:
+        if Path(path).is_file():
+            return path
+    for name in ("google-chrome", "google-chrome-stable", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 
 # ---------------------------------------------------------------- factory

@@ -14,8 +14,12 @@ This project follows semantic versioning once public releases begin.
   `OPENAI_BASE_URL`) with any model name; Load models lists the provider's
   current image models. API keys are read from `GEMINI_API_KEY` /
   `GOOGLE_API_KEY` / `OPENAI_API_KEY` and never saved. Includes retries
-  (attempts per frame). The browser route needs the optional `playwright`
-  package.
+  (attempts per frame). Sign-in opens a normal Chrome window with that
+  profile.
+- **`komaya build`**: builds one clip from a JSON recipe. It generates the
+  missing frames, processes and checks them, redraws flagged or empty frames,
+  then exports a sprite sheet, Godot files and a preview video. It never
+  approves a clip. See `docs/recipes.md`.
 - **Renamed to Komaya** (コマ屋, "the frame shop"): new manga-page mark
   (app icon, web favicon, sidebar wordmark), a palette drawn from an
   animator's desk (sumi ink surfaces, washi text, blue-pencil actions,

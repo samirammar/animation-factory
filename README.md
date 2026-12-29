@@ -399,6 +399,13 @@ and only needed when AI background removal is selected.
     See [`packaging/README.md`](packaging/README.md); the bundle is
     self-contained and runs without a repository checkout.
 
+## Build a clip from a recipe
+
+`uv run komaya build RECIPE.json --project DIR` generates, processes, checks
+and exports one clip in a single run, redrawing frames that fail the check.
+Generation uses the route set in **Settings**, **Image generation**. See
+[docs/recipes.md](docs/recipes.md) for the recipe format.
+
 ## Data layout
 
 ### Application data

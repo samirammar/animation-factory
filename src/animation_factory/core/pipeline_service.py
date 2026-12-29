@@ -294,7 +294,7 @@ def screen_prompt(color: str) -> str:
 
 def reference_prompt(has_references: bool, has_pose: bool) -> str:
     """Say what the attached images are for, so Gemini doesn't copy their pose."""
-    lines = []
+    lines = ["Generate an image."]
     if has_references:
         lines.append(
             "The first attached images are the character's model sheet. Draw the same character: "

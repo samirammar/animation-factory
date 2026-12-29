@@ -82,7 +82,7 @@ def test_full_clip_regenerates_the_flagged_frame_and_exports(manager, tmp_path: 
     assert any("Frame 2 was flagged" in line for line in lines)
     # References are named as look only, then style, then the pose.
     for call in generator.calls:
-        assert call.startswith("The first attached images are the character's model sheet.")
+        assert call.startswith("Generate an image. The first attached images are the character's model sheet.")
         assert "Do not copy their pose" in call
         assert call.index("Side view, flat green background.") < call.index("Pose: frame")
     # The rejected try is kept beside its replacement.
@@ -151,7 +151,7 @@ def test_auto_screen_color_avoids_a_green_character(manager, tmp_path: Path) -> 
 
 
 def test_reference_prompt_names_what_each_image_is_for() -> None:
-    assert pipeline_service.reference_prompt(False, False) == ""
+    assert pipeline_service.reference_prompt(False, False) == "Generate an image."
     both = pipeline_service.reference_prompt(True, True)
     assert "Do not copy their pose" in both and both.endswith("Match its pose exactly.")
     assert "model sheet" not in pipeline_service.reference_prompt(False, True)

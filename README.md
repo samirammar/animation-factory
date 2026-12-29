@@ -1,6 +1,10 @@
-# Animation Factory
+<p align="center"><img src="packaging/icons/animation-factory.png" width="96" alt="Komaya mark"></p>
 
-Desktop production tool for turning AI-generated character art into game-ready 2D
+# Komaya
+
+*コマ屋, "the frame shop". Frames in, Godot out.*
+
+Komaya (formerly Animation Factory) is a desktop production tool for turning AI-generated character art into game-ready 2D
 animation assets for **Godot Engine 4**.
 
 Built with Python, Flet, Pillow, OpenCV, NumPy, and Pydantic. Dependencies and
@@ -12,7 +16,8 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
 
 ### Milestone 1 — Foundation
 
-- Flet desktop application with a dark production-tool interface and a
+- Flet desktop application with a dark production-tool interface (see
+  [docs/brand.md](docs/brand.md) and [docs/design.md](docs/design.md)) and a
   7-section navigation shell (Dashboard, Characters, Animation Studio, Frame
   Editor, Sprite Sheet Generator, Godot Export, Settings).
 - Multi-project support: create, open, save, duplicate, and import projects.

@@ -549,7 +549,7 @@ def export_godot(
 
         metadata: dict[str, Any] = {
             "schema_version": 1,
-            "generator": "Animation Factory",
+            "generator": "Komaya",
             "generated_at": utcnow().isoformat(),
             "project": {"id": project.id, "name": project.name},
             "target_engine": "godot_4",

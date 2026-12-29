@@ -10,8 +10,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-_CHECKER_LIGHT = (34, 46, 60, 255)
-_CHECKER_DARK = (24, 33, 44, 255)
+_CHECKER_LIGHT = (44, 39, 49, 255)
+_CHECKER_DARK = (31, 27, 35, 255)
 
 
 def render_thumbnail(
@@ -100,7 +100,7 @@ def _studio_background_template(
         try:
             fill = _hex_to_rgba(background_color)
         except (ValueError, IndexError):
-            fill = _hex_to_rgba("#1B2430")
+            fill = _hex_to_rgba("#221E26")
         draw.rectangle([0, 0, width - 1, height - 1], fill=fill)
     else:
         cell = max(8, min(width, height) // 22)
@@ -168,7 +168,7 @@ def render_studio_frame(
     width: int = 760,
     height: int = 460,
     background: str = "checker",
-    background_color: str = "#1B2430",
+    background_color: str = "#221E26",
     zoom: float = 1.0,
     grid: bool = False,
     pixel_perfect: bool = False,

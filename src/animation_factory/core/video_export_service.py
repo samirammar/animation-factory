@@ -50,7 +50,7 @@ class VideoExportOptions:
     format: str = "mp4"
     fps: int = 12
     background: str = "checker"
-    background_color: str = "#1B2430"
+    background_color: str = "#221E26"
     repeats: int = DEFAULT_REPEATS
     scale: int = 1
 

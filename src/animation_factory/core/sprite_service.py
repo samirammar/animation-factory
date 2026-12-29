@@ -156,7 +156,7 @@ def _build_metadata(
         )
     return {
         "schema_version": 1,
-        "generator": "Animation Factory",
+        "generator": "Komaya",
         "character_id": character.id,
         "character_name": character.name,
         "character_slug": png_relative.split("/")[1],

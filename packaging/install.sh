@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install an extracted Animation Factory bundle for the current user or a prefix.
+# Install an extracted Komaya bundle for the current user or a prefix.
 set -eu
 
 PREFIX="${HOME}/.local"
@@ -34,7 +34,7 @@ APP_DESKTOP_DIR="$PREFIX/share/applications"
 ICON_256_DIR="$PREFIX/share/icons/hicolor/256x256/apps"
 ICON_SVG_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
 
-echo "Installing Animation Factory into $PREFIX"
+echo "Installing Komaya into $PREFIX"
 rm -rf "$APP_DEST"
 mkdir -p "$APP_DEST" "$BIN_DIR" "$APP_DESKTOP_DIR" "$ICON_256_DIR" "$ICON_SVG_DIR"
 cp -a "$BUNDLE_DIR/lib/animation-factory/." "$APP_DEST/"

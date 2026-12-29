@@ -33,6 +33,7 @@ from ..processing.image_loader import FILE_PICKER_IMAGE_EXTENSIONS
 from .components.planned import build_planned_section
 from .components.primitives import badge, secondary_button
 from .navigation import NAV_SECTIONS, NavSection, get_section
+from .brand import wordmark
 from .theme import COLORS, SIDEBAR_WIDTH, configure_page, version_label
 
 logger = logging.getLogger(__name__)
@@ -198,33 +199,7 @@ class FactoryApp:
         """
         project = self.current_project
 
-        brand = ft.Row(
-            controls=[
-                ft.Container(
-                    content=ft.Icon(ft.Icons.ANIMATION, color="#FFFFFF", size=18),
-                    width=32,
-                    height=32,
-                    gradient=ft.LinearGradient(
-                        begin=ft.Alignment.TOP_LEFT,
-                        end=ft.Alignment.BOTTOM_RIGHT,
-                        colors=[COLORS.accent_hover, COLORS.accent],
-                    ),
-                    border_radius=9,
-                    alignment=ft.Alignment.CENTER,
-                ),
-                ft.Text(
-                    "Animation Factory",
-                    size=15,
-                    weight=ft.FontWeight.W_600,
-                    color=COLORS.text,
-                    max_lines=1,
-                    overflow=ft.TextOverflow.ELLIPSIS,
-                    expand=True,
-                ),
-            ],
-            spacing=10,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
+        brand = wordmark()
 
         if project is not None:
             project_lines: list[ft.Control] = [

@@ -863,7 +863,7 @@ class AnimationStudioView:
                 default_fps=prefs.fps if prefs is not None else self.animation.fps,
                 background=prefs.background if prefs is not None else "checker",
                 background_color=(
-                    prefs.background_color if prefs is not None else "#1B2430"
+                    prefs.background_color if prefs is not None else "#221E26"
                 ),
                 frame_size=self._frame_size,
             )
@@ -1238,7 +1238,7 @@ class AnimationStudioView:
             width=PREVIEW_WIDTH,
             height=PREVIEW_HEIGHT,
             background=background,
-            background_color=background_color or "#1B2430",
+            background_color=background_color or "#221E26",
             zoom=zoom,
             grid=grid,
             pixel_perfect=pixel,

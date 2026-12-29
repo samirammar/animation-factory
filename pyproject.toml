@@ -22,6 +22,7 @@ rembg = [
 
 [project.scripts]
 animation-factory = "animation_factory.main:cli"
+komaya = "animation_factory.main:cli"
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]

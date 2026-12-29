@@ -7,6 +7,12 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Renamed to Komaya** (コマ屋, "the frame shop"): new manga-page mark
+  (app icon, web favicon, sidebar wordmark), a palette drawn from an
+  animator's desk (sumi ink surfaces, washi text, blue-pencil actions,
+  red-pencil playhead) and warm checkerboards. See `docs/brand.md`.
+  Internal identifiers (package, settings folder, `animation-factory`
+  command) are unchanged; a `komaya` command is added.
 - **App-wide redesign** following `docs/design.md`:
   - Sidebar shows the pipeline as a connected rail, with the open project
     above it; a breadcrumb top bar carries Save.

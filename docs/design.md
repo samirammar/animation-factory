@@ -1,4 +1,6 @@
-# Animation Factory design language
+# Komaya design language
+
+Brand, name, palette origins and the mark are in [brand.md](brand.md).
 
 The app is a screening room for game animation. Artwork is judged in the
 dark; everything else stays quiet so the sprite is the brightest thing on
@@ -15,10 +17,13 @@ screen.
    rail on the right with `section(...)` groups separated by space. Use
    `card(...)` for genuinely separate objects (a character, a recent
    project), not as a wrapper around every block.
-3. **Colour has meaning.** Blue (`accent`) = actions and selection. Amber
-   (`playhead`) = "now" in time only (current frame, playhead, time
-   readouts). Green/amber/red = status (success/warning/error). Onion skin:
-   `onion_previous` red, `onion_next` green. Nothing else is saturated.
+3. **Colour has meaning, like an animator's pencils.** Blue pencil
+   (`accent`, gunjō ultramarine) = actions and selection. Red pencil
+   (`playhead`, shu vermilion) = "now" in time only (current frame,
+   playhead, time readouts) and the brand mark. Bamboo green / kerria gold /
+   crimson = status (success/warning/error). Onion skin: `onion_previous`
+   red, `onion_next` green. Surfaces are warm sumi ink and text is washi
+   paper; nothing else is saturated.
 4. **Numbers are readouts.** Counts, FPS, sizes, durations that matter use
    the large light numeral style (`big_number(...)`, `stat_card(...)`).
 5. **Direct manipulation over forms.** Choices with 2–7 short options use
@@ -39,6 +44,7 @@ screen.
 | `hud` | translucent floating controls over a stage |
 | `accent`, `accent_soft` | actions, selection |
 | `playhead`, `playhead_soft` | current time/frame only |
+| `paper`, `ink` | brand mark colours; dark text on light fills |
 | `success`, `warning`, `error` (+ `_soft`) | status |
 | `onion_previous`, `onion_next` | onion skin |
 

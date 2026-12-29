@@ -43,7 +43,7 @@ class VideoExportDialog:
         *,
         default_fps: int | None = None,
         background: str = "checker",
-        background_color: str = "#1B2430",
+        background_color: str = "#221E26",
         frame_size: tuple[int, int] | None = None,
     ) -> None:
         self.app = app
@@ -71,7 +71,7 @@ class VideoExportDialog:
         try:
             self._background_color = normalize_hex_color(background_color)
         except ValueError:
-            self._background_color = "#1B2430"
+            self._background_color = "#221E26"
         self._build()
 
     # ------------------------------------------------------------------ layout
@@ -346,7 +346,7 @@ class VideoExportDialog:
                 color = normalize_hex_color(raw_color)
             except ValueError:
                 self.bg_color_field.error = "Use #RRGGBB."
-                errors.append("Background color: use a hex value such as #1B2430.")
+                errors.append("Background color: use a hex value such as #221E26.")
         if errors:
             set_form_error(self.error_text, " ".join(errors))
             self.app.page.update()

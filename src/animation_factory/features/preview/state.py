@@ -11,7 +11,7 @@ class PreviewPreferences:
     speed: float = 1.0
     loop: bool = True
     background: str = "checker"  # "checker" | "color"
-    background_color: str = "#1B2430"
+    background_color: str = "#221E26"
     zoom: float = 1.0
     grid: bool = False
     # None = decide from the frame size once frames load (small sprites get

@@ -23,8 +23,8 @@ ProgressCallback = Callable[[float], None]
 
 VIDEO_FORMATS = ("mp4", "gif")
 BACKGROUNDS = ("checker", "color")
-CHECKER_DARK = (24, 33, 44, 255)
-CHECKER_LIGHT = (34, 46, 60, 255)
+CHECKER_DARK = (31, 27, 35, 255)
+CHECKER_LIGHT = (44, 39, 49, 255)
 MIN_SCALE = 1
 MAX_SCALE = 8
 # H.264 plays everywhere (browsers, chat apps, QuickTime); MPEG-4 Part 2
@@ -260,7 +260,7 @@ def encode_video(
     fmt: str = "mp4",
     fps: int = 12,
     background: str = "checker",
-    background_color: str = "#1B2430",
+    background_color: str = "#221E26",
     scale: int = 1,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,

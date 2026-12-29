@@ -35,3 +35,14 @@ def test_default_thumbnail_is_still_opaque() -> None:
     sprite = Image.new("RGBA", (10, 20), (0, 0, 0, 0))
     thumb = Image.open(io.BytesIO(render_thumbnail(sprite, size=36))).convert("RGBA")
     assert thumb.getpixel((0, 0))[3] == 255
+
+
+def test_brand_assets_ship_with_the_package() -> None:
+    from animation_factory.core.constants import APP_NAME
+    from animation_factory.ui.brand import ASSETS_DIR, mark_bytes
+
+    assert APP_NAME == "Komaya"
+    for name in ("icon.png", "favicon.png", "mark-64.png"):
+        assert (ASSETS_DIR / name).is_file(), name
+    mark = Image.open(io.BytesIO(mark_bytes()))
+    assert mark.size == (64, 64)

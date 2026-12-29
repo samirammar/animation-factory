@@ -187,3 +187,44 @@ def test_shortcuts_ignore_app_and_os_chords() -> None:
     assert shortcut_action(" ", meta=True) is None
     assert shortcut_action("o", ctrl=True) is None
     assert shortcut_action("Arrow Left", alt=True) is None
+
+
+# ------------------------------------------------------- timeline stepping
+
+
+def test_position_tracks_the_playback_step_for_ping_pong() -> None:
+    from animation_factory.core.models import PlaybackDirection
+    from animation_factory.features.preview.controller import PreviewController
+
+    controller = PreviewController(4, fps=10, loop=True, direction=PlaybackDirection.PING_PONG)
+    assert controller.sequence == (0, 1, 2, 3, 2, 1)
+    # Frame 2 appears twice; scrubbing to the return step keeps that position.
+    assert controller.set_step(4) == 2
+    assert controller.position == 4
+    assert controller.set_current_frame(2) == 2
+    assert controller.position == 2  # first occurrence
+    controller.play(0.0)
+    controller.update(0.35)  # 3.5 steps later
+    assert controller.position == 5 and controller.current_frame == 1
+
+
+def test_set_step_clamps_and_pauses_playback() -> None:
+    from animation_factory.features.preview.controller import PreviewController
+
+    controller = PreviewController(3, fps=10, loop=False)
+    controller.play(0.0)
+    assert controller.set_step(99, now=0.05) == 2
+    assert controller.is_playing is False
+    assert controller.set_step(-5) == 0
+    assert PreviewController(0).set_step(3) == 0
+
+
+def test_stage_render_is_transparent_outside_the_frame() -> None:
+    sprite = _sprite()
+    data = render_studio_frame(sprite, width=W, height=H, pixel_perfect=True, stage=True)
+    image = Image.open(io.BytesIO(data)).convert("RGBA")
+    scale = int(studio_scale((32, 32), width=W, height=H, pixel_perfect=True))
+    left = (W - 32 * scale) // 2
+    top = (H - 32 * scale) // 2
+    assert image.getpixel((2, 2))[3] == 0  # stage shows through
+    assert image.getpixel((left + 1, top + 1))[3] == 255  # checkerboard inside the frame

@@ -39,6 +39,16 @@ class Palette:
     info_soft: str = "#10283A"
     purple: str = "#A78BFA"
     purple_soft: str = "#1E1B36"
+    # Animation Studio screening room: a darker stage than the workspace so
+    # the sprite is the brightest thing on screen, lit softly from below.
+    stage: str = "#06090D"
+    stage_glow: str = "#121C29"
+    hud: str = "#E60B1017"
+    # "Now" on the timeline: the only warm colour, reserved for time.
+    playhead: str = "#F5B841"
+    playhead_soft: str = "#2A2212"
+    onion_previous: str = "#FF5C5C"
+    onion_next: str = "#48D68C"
 
 
 COLORS = Palette()

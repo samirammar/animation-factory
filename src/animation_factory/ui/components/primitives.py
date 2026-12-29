@@ -388,6 +388,85 @@ def icon_button(
     )
 
 
+def segmented_control(
+    *,
+    options: Sequence[tuple[str, str]],
+    selected: str,
+    on_change: object | None = None,
+    tooltip: str | None = None,
+    expand: bool = False,
+) -> ft.SegmentedButton:
+    """Single-choice segmented control (``options`` are ``(value, label)``)."""
+    return ft.SegmentedButton(
+        segments=[
+            ft.Segment(value=value, label=ft.Text(label, size=12))
+            for value, label in options
+        ],
+        selected=[selected],
+        allow_empty_selection=False,
+        allow_multiple_selection=False,
+        show_selected_icon=False,
+        on_change=on_change,
+        tooltip=tooltip,
+        expand=expand,
+        style=ft.ButtonStyle(
+            bgcolor={
+                ft.ControlState.SELECTED: COLORS.accent_soft,
+                ft.ControlState.DEFAULT: COLORS.surface_alt,
+            },
+            color={
+                ft.ControlState.SELECTED: COLORS.text,
+                ft.ControlState.DEFAULT: COLORS.text_muted,
+            },
+            side=ft.BorderSide(1, COLORS.border_strong),
+            shape=_button_shape(),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=0),
+            visual_density=ft.VisualDensity.COMPACT,
+        ),
+    )
+
+
+def toggle_chip(
+    label: str,
+    *,
+    selected: bool,
+    on_select: object | None = None,
+    icon: ft.IconData | None = None,
+    tooltip: str | None = None,
+) -> ft.Chip:
+    """On/off chip for view toggles (guides, overlays)."""
+    return ft.Chip(
+        label=ft.Text(label, size=12),
+        leading=ft.Icon(icon, size=15) if icon is not None else None,
+        selected=selected,
+        show_checkmark=False,
+        on_select=on_select,
+        tooltip=tooltip,
+        bgcolor=COLORS.surface_alt,
+        selected_color=COLORS.accent_soft,
+        border_side=ft.BorderSide(1, COLORS.border_strong),
+        shape=_button_shape(),
+        label_text_style=ft.TextStyle(size=12, color=COLORS.text),
+        visual_density=ft.VisualDensity.COMPACT,
+    )
+
+
+def keycap(key: str) -> ft.Container:
+    """A keyboard key drawn as a small cap, for shortcut legends."""
+    return ft.Container(
+        content=ft.Text(key, size=11, weight=ft.FontWeight.W_600, color=COLORS.text),
+        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+        border=ft.Border.only(
+            left=ft.BorderSide(1, COLORS.border_strong),
+            top=ft.BorderSide(1, COLORS.border_strong),
+            right=ft.BorderSide(1, COLORS.border_strong),
+            bottom=ft.BorderSide(2, COLORS.border_strong),
+        ),
+        border_radius=5,
+        bgcolor=COLORS.surface_alt,
+    )
+
+
 # ----------------------------------------------------------------------- forms
 
 

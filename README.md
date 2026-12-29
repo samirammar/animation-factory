@@ -99,7 +99,17 @@ environments are managed exclusively with [uv](https://docs.astral.sh/uv/).
   pivot override, and reserved processed/approved paths). Schema v1 projects are
   migrated automatically on open (metadata backfilled from the extracted
   manifest when present) and re-saved as v2.
-- **Animation Studio**:
+- **Animation Studio** (screening-room layout):
+  - a dark stage where the frame's real canvas shows as a lit card, with a
+    floating transport (first/previous/play-pause/next/last, big frame
+    counter, time position, preview FPS, loop toggle);
+  - an exposure-sheet timeline below the stage: one cell per playback step in
+    playback order (ping-pong return steps faded), each labelled with its
+    start time in ms, ending at the loop point with the total cycle time; an
+    amber playhead follows playback, and dragging across the strip scrubs;
+  - an inspector with frame-rate presets (12/18/24/30 and the saved rate),
+    segmented speed, zoom, background, and onion-skin controls, guide chips,
+    and a keycap shortcut legend;
   - real-time preview of the final export-equivalent frames (fresh stage outputs
     when available, otherwise an in-memory live preview of the current
     processing settings with a clear badge);

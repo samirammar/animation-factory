@@ -163,17 +163,21 @@ def render_studio_frame(
     pixel_perfect: bool = False,
     onion: Sequence[tuple[Image.Image, tuple[int, int, int], float]] = (),
     ground_y: int | None = None,
+    stage: bool = False,
 ) -> bytes:
     """Render a Studio preview frame on a checkerboard or solid background.
 
     ``onion`` lists ``(image, tint, opacity)`` ghosts drawn beneath the frame
     (neighbouring frames for onion skinning). ``ground_y`` is a source-pixel
     row drawn as a ground guide, so foot sliding and bobbing are easy to spot.
+
+    ``stage`` draws the checkerboard/solid backdrop only inside the frame's
+    real bounds and leaves the rest transparent, so the frame reads as a lit
+    card on the Studio's stage and its exact canvas edges are visible.
     """
     rgba = image.convert("RGBA")
-    canvas = _studio_background_template(
-        width, height, background, background_color
-    ).copy()
+    template = _studio_background_template(width, height, background, background_color)
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0)) if stage else template.copy()
 
     scale = studio_scale(
         rgba.size, width=width, height=height, zoom=zoom, pixel_perfect=pixel_perfect
@@ -194,6 +198,9 @@ def render_studio_frame(
     bottom = min(height, top + scaled_h)
     visible = right > dest_left and bottom > dest_top
     crop_box = (dest_left - left, dest_top - top, right - left, bottom - top)
+    if stage and visible:
+        frame_box = (dest_left, dest_top, right, bottom)
+        canvas.paste(template.crop(frame_box), frame_box[:2])
 
     def composite(layer: Image.Image) -> None:
         if not visible:
@@ -208,12 +215,13 @@ def render_studio_frame(
     composite(rgba)
 
     guide_draw = ImageDraw.Draw(canvas)
-    # Frame bounds marker at 1× fit (visible even when zoomed beyond the panel).
-    guide_draw.rectangle(
-        [dest_left, dest_top, right - 1, bottom - 1],
-        outline=_hex_to_rgba("#4C8DFF", 90),
-        width=1,
-    )
+    if not stage:
+        # Frame bounds marker (stage mode shows bounds through the backdrop).
+        guide_draw.rectangle(
+            [dest_left, dest_top, right - 1, bottom - 1],
+            outline=_hex_to_rgba("#4C8DFF", 90),
+            width=1,
+        )
     if ground_y is not None:
         line_y = top + round(ground_y * scale)
         if 0 <= line_y < height:
@@ -241,6 +249,12 @@ def render_studio_frame(
         while y <= height:
             overlay_draw.line([(0, round(y)), (width - 1, round(y))], fill=line_color)
             y += step_y
+        if stage and visible:
+            mask = Image.new("L", (width, height), 0)
+            ImageDraw.Draw(mask).rectangle([dest_left, dest_top, right - 1, bottom - 1], fill=255)
+            clipped = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            clipped.paste(overlay, (0, 0), mask)
+            overlay = clipped
         canvas.alpha_composite(overlay)
 
     buffer = io.BytesIO()

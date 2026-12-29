@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import types
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -18,15 +19,15 @@ from ...processing.errors import ProcessingCancelled, ProcessingError
 from ...ui.components.primitives import (
     badge,
     card,
-    card_header,
-    divider,
     empty_state,
-    icon_button,
+    keycap,
     page_header,
     primary_button,
     secondary_button,
+    segmented_control,
     styled_dropdown,
     styled_text_field,
+    toggle_chip,
 )
 from ...ui.components.thumbnails import (
     ONION_NEXT_TINT,
@@ -50,30 +51,36 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_WIDTH = 760
-PREVIEW_HEIGHT = 460
-PANEL_HEIGHT = 470
-TIMELINE_THUMB_SIZE = 70
+PREVIEW_WIDTH = 820
+PREVIEW_HEIGHT = 500
+STAGE_HEIGHT = 580
+INSPECTOR_WIDTH = 318
+# Exposure strip: every playback step gets one fixed-width cell, so x
+# position maps straight to a step when scrubbing.
+STRIP_STEP_WIDTH = 64
+STRIP_THUMB_SIZE = 48
+TIMELINE_THUMB_SIZE = STRIP_THUMB_SIZE
 MAX_RENDER_CACHE = 96
 MAX_PREFETCH_FRAMES = 384
 
 SPEED_OPTIONS: tuple[tuple[float, str], ...] = (
-    (0.25, "0.25×"),
-    (0.5, "0.5×"),
-    (0.75, "0.75×"),
+    (0.25, "¼×"),
+    (0.5, "½×"),
+    (0.75, "¾×"),
     (1.0, "1×"),
-    (1.25, "1.25×"),
-    (1.5, "1.5×"),
+    (1.25, "1¼"),
+    (1.5, "1½"),
     (2.0, "2×"),
 )
 ZOOM_OPTIONS: tuple[tuple[float, str], ...] = (
-    (0.5, "50%"),
-    (0.75, "75%"),
-    (1.0, "100%"),
-    (1.5, "150%"),
-    (2.0, "200%"),
-    (3.0, "300%"),
+    (0.5, "½"),
+    (0.75, "¾"),
+    (1.0, "Fit"),
+    (1.5, "1½"),
+    (2.0, "2×"),
+    (3.0, "3×"),
 )
+FPS_PRESETS: tuple[int, ...] = (12, 18, 24, 30)
 
 
 def _option_key(value: float) -> str:
@@ -82,6 +89,25 @@ def _option_key(value: float) -> str:
 
 def _format_seconds(seconds: float) -> str:
     return f"{seconds:.2f} s" if seconds < 10 else f"{seconds:.1f} s"
+
+
+def _choice(event: object) -> str | None:
+    """Selected value of a segmented control (or a dropdown's value)."""
+    control = getattr(event, "control", None)
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, (list, tuple, set)):
+        return next(iter(selected), None)
+    value = getattr(control, "value", None)
+    return value if isinstance(value, str) else None
+
+
+def _toggled(event: object) -> bool:
+    """New state of a toggle chip or checkbox."""
+    control = getattr(event, "control", None)
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, bool):
+        return selected
+    return bool(getattr(control, "value", False))
 
 
 RenderParams = tuple[str, str, float, bool, bool, int, bool, bool]
@@ -109,19 +135,19 @@ class AnimationStudioView:
         self._render_limit = MAX_RENDER_CACHE
         self._prefetch_token = 0
         self._preview_image: ft.Image | None = None
-        self._timeline_cards: dict[int, ft.Container] = {}
         self._highlighted = -1
         self._preview_host = ft.Container(
-            height=PANEL_HEIGHT,
+            expand=True,
             alignment=ft.Alignment.CENTER,
-            bgcolor=COLORS.surface_alt,
-            border=ft.Border.all(1, COLORS.border),
-            border_radius=10,
             content=self._placeholder("Loading frames…"),
         )
-        self._frame_label = ft.Text(
-            "Frame 0 / 0", size=12, weight=ft.FontWeight.W_600, color=COLORS.text
+        # Timecode in the floating transport: big current frame, small total,
+        # and where that frame sits in time within the cycle.
+        self._tc_frame = ft.Text(
+            "–", size=26, weight=ft.FontWeight.W_300, color=COLORS.text
         )
+        self._tc_total = ft.Text("/ –", size=13, color=COLORS.text_muted)
+        self._tc_time = ft.Text("", size=12, color=COLORS.playhead)
         self._timeline_info = ft.Text("", size=12, color=COLORS.text_muted)
         self._warning_text = ft.Text(
             "", size=11, color=COLORS.warning, visible=False, max_lines=3
@@ -133,8 +159,12 @@ class AnimationStudioView:
             "Quality not reviewed", color=COLORS.text_muted, bgcolor=COLORS.surface_alt
         )
         self._timeline_host = ft.Container(
-            height=118, content=self._placeholder("Timeline appears once frames load.")
+            content=self._placeholder("The timeline appears once frames load.")
         )
+        self._strip_cells: list[ft.Container] = []
+        self._strip_times: list[ft.Text] = []
+        self._strip_marks: list[ft.Container] = []
+        self._strip_row: ft.Row | None = None
         self._loading = False
         self._ground_y: int | None = None
         self._frame_size: tuple[int, int] | None = None
@@ -206,7 +236,7 @@ class AnimationStudioView:
             options=[
                 ft.DropdownOption(
                     key=item.id,
-                    text=f"{item.name} · {len(item.frames)} frame{'s' if len(item.frames) != 1 else ''}",
+                    text=f"{item.name} ({len(item.frames)} frame{'s' if len(item.frames) != 1 else ''})",
                 )
                 for item in character.animations
             ],
@@ -214,35 +244,21 @@ class AnimationStudioView:
             expand=True,
             hint_text="No animations yet",
         )
-        meta_controls: list[ft.Control] = []
+        controls: list[ft.Control] = [
+            ft.Container(content=char_dropdown, width=240),
+            ft.Container(content=anim_dropdown, width=300),
+        ]
         if animation is not None:
-            meta_controls = [
-                badge(
-                    f"{animation.fps} FPS · {'Loop' if animation.loop else 'Play once'}",
-                    color=COLORS.info,
-                    bgcolor=COLORS.info_soft,
-                ),
-                badge(
-                    f"Direction: {animation.playback_direction.label}",
-                    color=COLORS.purple,
-                    bgcolor=COLORS.purple_soft,
-                ),
-                badge(
-                    f"{len(animation.frames)} frame{'s' if len(animation.frames) != 1 else ''}",
-                    color=COLORS.success if animation.frames else COLORS.text_muted,
-                    bgcolor=COLORS.success_soft if animation.frames else COLORS.surface_alt,
-                ),
-            ]
-        return card(
-            ft.Column(
-                controls=[
-                    ft.Row(controls=[char_dropdown, anim_dropdown], spacing=10),
-                    ft.Row(controls=meta_controls, spacing=6, wrap=False),
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=14,
+            saved = (
+                f"Saved as {animation.fps} fps, "
+                f"{'looping' if animation.loop else 'plays once'}, "
+                f"{animation.playback_direction.label.lower()}"
+            )
+            controls.append(ft.Text(saved, size=12, color=COLORS.text_muted))
+        return ft.Row(
+            controls=controls,
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def build(self) -> ft.Control:
@@ -395,62 +411,24 @@ class AnimationStudioView:
             )
         self._update_approval_badge(character, animation)
         self._build_controls()
-        self.export_video_button = secondary_button(
-            "Export Video",
+        self.export_video_button = primary_button(
+            "Export video",
             icon=ft.Icons.MOVIE_OUTLINED,
             on_click=self._on_export_video,
-            tooltip="Save the final animation as an MP4 or GIF video for review",
+            tooltip="Save the final animation as an MP4 or GIF for review",
         )
         header.controls.append(
             ft.Row(controls=[self.export_video_button], spacing=8, tight=True)
-        )
-        preview_card = card(
-            ft.Column(
-                controls=[
-                    card_header(
-                        "Preview",
-                        "Final export-equivalent frames · zoom and guides are preview-only.",
-                    ),
-                    ft.Row(
-                        controls=[self._approval_badge, self._source_badge],
-                        spacing=6,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    self._preview_host,
-                    self._warning_text,
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=14,
-            expand=True,
-        )
-        controls_card = self._build_controls_card()
-        timeline_card = card(
-            ft.Column(
-                controls=[
-                    card_header(
-                        "Timeline",
-                        "Click a frame to pause and inspect it.",
-                        trailing=self._timeline_info,
-                    ),
-                    self._timeline_host,
-                ],
-                spacing=8,
-                tight=True,
-            ),
-            padding=14,
         )
         root = ft.Column(
             controls=[
                 header,
                 selectors,
                 ft.Row(
-                    controls=[preview_card, controls_card],
+                    controls=[self._build_screening_room(), self._build_inspector()],
                     spacing=16,
                     vertical_alignment=ft.CrossAxisAlignment.START,
                 ),
-                timeline_card,
             ],
             spacing=16,
             tight=True,
@@ -461,249 +439,403 @@ class AnimationStudioView:
     def _build_controls(self) -> None:
         assert self.animation is not None and self.prefs is not None
         prefs = self.prefs
-        self.play_button = primary_button(
-            "Play",
-            icon=ft.Icons.PLAY_ARROW,
-            on_click=self._on_play,
+
+        def transport(icon: ft.IconData, tooltip: str, handler: object) -> ft.IconButton:
+            return ft.IconButton(
+                icon=icon,
+                tooltip=tooltip,
+                icon_size=22,
+                icon_color=COLORS.text,
+                disabled_color=COLORS.text_dim,
+                on_click=handler,
+                disabled=True,
+            )
+
+        self.first_button = transport(ft.Icons.FIRST_PAGE_ROUNDED, "First frame (Home)", self._on_first)
+        self.prev_button = transport(ft.Icons.CHEVRON_LEFT_ROUNDED, "Previous frame (←)", self._on_previous)
+        self.next_button = transport(ft.Icons.CHEVRON_RIGHT_ROUNDED, "Next frame (→)", self._on_next)
+        self.last_button = transport(ft.Icons.LAST_PAGE_ROUNDED, "Last frame (End)", self._on_last)
+        self.play_button = ft.IconButton(
+            icon=ft.Icons.PLAY_ARROW_ROUNDED,
+            tooltip="Play (Space)",
+            icon_size=30,
+            icon_color="#FFFFFF",
+            bgcolor=COLORS.accent,
+            disabled_color=COLORS.text_dim,
+            width=54,
+            height=54,
+            on_click=self._on_toggle_play,
             disabled=True,
         )
-        self.pause_button = secondary_button(
-            "Pause",
-            icon=ft.Icons.PAUSE,
-            on_click=self._on_pause,
-            disabled=True,
+        self.stop_button = self.first_button  # Stop = back to the first frame
+        self.loop_button = ft.IconButton(
+            icon=ft.Icons.REPEAT_ROUNDED,
+            selected_icon=ft.Icons.REPEAT_ROUNDED,
+            selected=prefs.loop,
+            icon_color=COLORS.text_dim,
+            selected_icon_color=COLORS.accent,
+            tooltip="Loop preview",
+            icon_size=20,
+            on_click=self._on_loop_toggle,
         )
-        self.stop_button = secondary_button(
-            "Stop",
-            icon=ft.Icons.STOP,
-            on_click=self._on_stop,
-            disabled=True,
-        )
-        self.prev_button = icon_button(
-            ft.Icons.SKIP_PREVIOUS,
-            tooltip="Previous frame",
-            on_click=self._on_previous,
-            disabled=True,
-        )
-        self.next_button = icon_button(
-            ft.Icons.SKIP_NEXT,
-            tooltip="Next frame",
-            on_click=self._on_next,
-            disabled=True,
-        )
+        self._hud_fps = ft.Text(f"{prefs.fps} fps", size=12, color=COLORS.text_muted)
+
+        # Frame rate: big readout, slider, and the rates animators actually use.
         self._fps_label = ft.Text(
-            f"{prefs.fps} fps",
-            size=12,
-            weight=ft.FontWeight.W_600,
-            color=COLORS.text,
+            f"{prefs.fps}", size=30, weight=ft.FontWeight.W_300, color=COLORS.text
         )
         self.fps_slider = ft.Slider(
             min=1,
             max=120,
             divisions=119,
             value=float(prefs.fps),
-            label="{value}",
+            label="{value} fps",
             active_color=COLORS.accent,
             inactive_color=COLORS.border_strong,
             on_change=self._on_fps_slider,
         )
-        speed_key = next(
-            (
-                _option_key(value)
-                for value, _label in SPEED_OPTIONS
-                if abs(value - prefs.speed) < 1e-6
-            ),
-            _option_key(1.0),
-        )
-        self.speed_dropdown = styled_dropdown(
-            label="Playback speed",
-            value=speed_key,
-            options=[
-                ft.DropdownOption(key=_option_key(value), text=label)
-                for value, label in SPEED_OPTIONS
-            ],
-            on_select=self._on_speed_changed,
-        )
-        self.loop_checkbox = ft.Checkbox(
-            label="Loop preview",
-            value=prefs.loop,
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=12, color=COLORS.text),
-            on_change=self._on_loop_changed,
-        )
-        self.background_dropdown = styled_dropdown(
-            label="Background",
-            value=prefs.background,
-            options=[
-                ft.DropdownOption(
-                    key="checker", text="Transparent checkerboard"
+        presets = list(FPS_PRESETS)
+        if self.animation.fps not in presets:
+            presets.append(self.animation.fps)
+        self._fps_presets: dict[int, ft.Container] = {}
+        for rate in sorted(presets):
+            label = f"{rate}"
+            if rate == self.animation.fps:
+                label += " saved"
+            self._fps_presets[rate] = ft.Container(
+                content=ft.Text(label, size=12, color=COLORS.text),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                border_radius=7,
+                border=ft.Border.all(1, COLORS.border_strong),
+                on_click=partial(self._on_fps_preset, rate),
+                tooltip=f"Preview at {rate} fps",
+            )
+        self._sync_fps_presets()
+        self.speed_dropdown = segmented_control(
+            options=[(_option_key(value), label) for value, label in SPEED_OPTIONS],
+            selected=next(
+                (
+                    _option_key(value)
+                    for value, _label in SPEED_OPTIONS
+                    if abs(value - prefs.speed) < 1e-6
                 ),
-                ft.DropdownOption(key="color", text="Solid colour"),
-            ],
-            on_select=self._on_background_changed,
+                _option_key(1.0),
+            ),
+            on_change=self._on_speed_changed,
+            tooltip="Playback speed",
+            expand=True,
+        )
+        self.background_dropdown = segmented_control(
+            options=[("checker", "Checkerboard"), ("color", "Solid colour")],
+            selected=prefs.background,
+            on_change=self._on_background_changed,
+            expand=True,
         )
         self.bg_color_field = styled_text_field(
-            label="Background color",
+            label="Background colour",
             value=prefs.background_color,
             on_change=self._on_bg_color_changed,
             expand=True,
+            dense=True,
         )
+        self.bg_color_field.on_focus = self._on_text_focus
+        self.bg_color_field.on_blur = self._on_text_blur
         self.bg_swatch = ft.Container(
-            width=32,
-            height=44,
+            width=36,
+            height=36,
             bgcolor=prefs.background_color,
             border=ft.Border.all(1, COLORS.border_strong),
             border_radius=8,
         )
         self.bg_color_row = ft.Row(
             controls=[self.bg_color_field, self.bg_swatch],
-            spacing=6,
+            spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             visible=prefs.background == "color",
         )
-        zoom_key = next(
-            (
-                _option_key(value)
-                for value, _label in ZOOM_OPTIONS
-                if abs(value - prefs.zoom) < 1e-6
+        self.zoom_dropdown = segmented_control(
+            options=[(_option_key(value), label) for value, label in ZOOM_OPTIONS],
+            selected=next(
+                (
+                    _option_key(value)
+                    for value, _label in ZOOM_OPTIONS
+                    if abs(value - prefs.zoom) < 1e-6
+                ),
+                _option_key(1.0),
             ),
-            _option_key(1.0),
+            on_change=self._on_zoom_changed,
+            tooltip="Zoom relative to fitting the stage",
+            expand=True,
         )
-        self.zoom_dropdown = styled_dropdown(
-            label="Zoom",
-            value=zoom_key,
-            options=[
-                ft.DropdownOption(key=_option_key(value), text=label)
-                for value, label in ZOOM_OPTIONS
-            ],
-            on_select=self._on_zoom_changed,
+        self.pixel_checkbox = toggle_chip(
+            "Sharp pixels",
+            selected=bool(prefs.pixel_perfect),
+            icon=ft.Icons.GRID_4X4_ROUNDED,
+            on_select=self._on_pixel_changed,
+            tooltip="Enlarge by whole pixels with no smoothing (P)",
         )
-        self.grid_checkbox = ft.Checkbox(
-            label="Grid overlay",
-            value=prefs.grid,
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=12, color=COLORS.text),
-            on_change=self._on_grid_changed,
+        self.grid_checkbox = toggle_chip(
+            "Grid",
+            selected=prefs.grid,
+            icon=ft.Icons.GRID_ON_ROUNDED,
+            on_select=self._on_grid_changed,
+            tooltip="Grid overlay; follows source pixels when they are large",
         )
-        self.bg_color_field.on_focus = self._on_text_focus
-        self.bg_color_field.on_blur = self._on_text_blur
-        self.pixel_checkbox = ft.Checkbox(
-            label="Pixel-perfect scaling",
-            value=bool(prefs.pixel_perfect),
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=12, color=COLORS.text),
-            tooltip=(
-                "Enlarge by whole pixels with no smoothing (P). Best for sprites; "
-                "turn off for large painted frames."
-            ),
-            on_change=self._on_pixel_changed,
+        self.ground_checkbox = toggle_chip(
+            "Ground",
+            selected=prefs.ground_line,
+            icon=ft.Icons.HORIZONTAL_RULE_ROUNDED,
+            on_select=self._on_ground_changed,
+            tooltip="Line at the lowest point of all frames: spots sliding and floating (G)",
         )
-        self.onion_dropdown = styled_dropdown(
-            label="Onion skin",
-            value=str(prefs.onion_skin),
-            options=[
-                ft.DropdownOption(key=str(depth), text=label)
-                for depth, label in ONION_SKIN_OPTIONS
-            ],
-            on_select=self._on_onion_changed,
-        )
-        self.ground_checkbox = ft.Checkbox(
-            label="Ground line",
-            value=prefs.ground_line,
-            active_color=COLORS.accent,
-            label_style=ft.TextStyle(size=12, color=COLORS.text),
-            tooltip=(
-                "Line at the lowest opaque row of all frames (G): shows foot "
-                "sliding, bobbing, and frames that float or sink."
-            ),
-            on_change=self._on_ground_changed,
+        self.onion_dropdown = segmented_control(
+            options=[(str(depth), label) for depth, label in (
+                (0, "Off"), (1, "1 each side"), (2, "2 each side"),
+            )],
+            selected=str(prefs.onion_skin),
+            on_change=self._on_onion_changed,
+            tooltip="Onion skin: show neighbouring frames (O)",
+            expand=True,
         )
 
-        def swatch(rgb: tuple[int, int, int]) -> ft.Container:
-            return ft.Container(
-                width=10,
-                height=10,
-                border_radius=2,
-                bgcolor="#{:02X}{:02X}{:02X}".format(*rgb),
-            )
+        def swatch(color: str) -> ft.Container:
+            return ft.Container(width=10, height=10, border_radius=3, bgcolor=color)
 
         self.onion_legend = ft.Row(
             controls=[
-                swatch(ONION_PREVIOUS_TINT),
-                ft.Text("earlier frames", size=11, color=COLORS.text_dim),
-                swatch(ONION_NEXT_TINT),
-                ft.Text("later frames", size=11, color=COLORS.text_dim),
+                swatch(COLORS.onion_previous),
+                ft.Text("earlier", size=11, color=COLORS.text_muted),
+                ft.Container(width=6),
+                swatch(COLORS.onion_next),
+                ft.Text("later", size=11, color=COLORS.text_muted),
             ],
-            spacing=4,
+            spacing=5,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             visible=prefs.onion_skin > 0,
         )
 
-    def _build_controls_card(self) -> ft.Control:
-        assert self.animation is not None and self.prefs is not None
-        return card(
-            ft.Column(
+    def _sync_fps_presets(self) -> None:
+        fps = self.prefs.fps if self.prefs is not None else 0
+        for rate, chip in self._fps_presets.items():
+            active = rate == fps
+            chip.bgcolor = COLORS.accent_soft if active else None
+            chip.border = ft.Border.all(1, COLORS.accent if active else COLORS.border_strong)
+
+    def _build_hud(self) -> ft.Control:
+        divider_v = ft.Container(width=1, height=28, bgcolor=COLORS.border_strong)
+        timecode = ft.Row(
+            controls=[
+                self._tc_frame,
+                ft.Column(
+                    controls=[self._tc_total, self._tc_time],
+                    spacing=0,
+                    tight=True,
+                ),
+            ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            tight=True,
+        )
+        return ft.Container(
+            content=ft.Row(
                 controls=[
-                    card_header(
-                        "Playback",
-                        "Preview-only settings; the animation's saved FPS, loop, and "
-                        "direction stay unchanged.",
+                    self.first_button,
+                    self.prev_button,
+                    self.play_button,
+                    self.next_button,
+                    self.last_button,
+                    divider_v,
+                    ft.Container(content=timecode, width=104),
+                    divider_v,
+                    self._hud_fps,
+                    self.loop_button,
+                ],
+                spacing=4,
+                tight=True,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            bgcolor=COLORS.hud,
+            blur=ft.Blur(14, 14),
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=40,
+            padding=ft.Padding.only(left=10, right=10, top=6, bottom=6),
+            shadow=ft.BoxShadow(blur_radius=24, color="#80000000", offset=ft.Offset(0, 8)),
+        )
+
+    def _build_screening_room(self) -> ft.Control:
+        """Stage (preview + floating transport) joined to the exposure strip."""
+        stage = ft.Container(
+            height=STAGE_HEIGHT,
+            gradient=ft.RadialGradient(
+                center=ft.Alignment(0, 0.55),
+                radius=0.95,
+                colors=[COLORS.stage_glow, COLORS.stage],
+            ),
+            border_radius=ft.BorderRadius.only(top_left=14, top_right=14),
+            content=ft.Stack(
+                controls=[
+                    ft.Container(
+                        content=self._preview_host,
+                        left=0,
+                        right=0,
+                        top=0,
+                        bottom=64,
+                        alignment=ft.Alignment.CENTER,
                     ),
-                    ft.Row(
-                        controls=[self.play_button, self.pause_button, self.stop_button],
-                        spacing=6,
+                    ft.Container(
+                        content=ft.Row(
+                            controls=[self._approval_badge, self._source_badge],
+                            spacing=6,
+                            tight=True,
+                        ),
+                        left=16,
+                        top=14,
                     ),
+                    ft.Container(
+                        content=self._warning_text,
+                        right=16,
+                        top=14,
+                        width=320,
+                    ),
+                    ft.Container(
+                        content=ft.Row(
+                            controls=[self._build_hud()],
+                            alignment=ft.MainAxisAlignment.CENTER,
+                        ),
+                        left=0,
+                        right=0,
+                        bottom=14,
+                    ),
+                ],
+                expand=True,
+            ),
+        )
+        strip = ft.Container(
+            content=ft.Column(
+                controls=[
                     ft.Row(
                         controls=[
-                            self.prev_button,
-                            ft.Container(content=self._frame_label, expand=True, alignment=ft.Alignment.CENTER),
-                            self.next_button,
-                        ],
-                        spacing=4,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    divider(),
-                    ft.Row(
-                        controls=[
-                            ft.Text("FPS", size=12, color=COLORS.text_muted),
+                            ft.Text(
+                                "Timeline",
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=COLORS.text,
+                            ),
                             ft.Container(expand=True),
-                            self._fps_label,
+                            self._timeline_info,
                         ],
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
-                    self.fps_slider,
-                    self.speed_dropdown,
-                    self.loop_checkbox,
-                    divider(),
-                    self.background_dropdown,
-                    self.bg_color_row,
-                    divider(),
-                    self.zoom_dropdown,
-                    self.pixel_checkbox,
-                    self.grid_checkbox,
-                    self.ground_checkbox,
-                    self.onion_dropdown,
-                    self.onion_legend,
-                    ft.Text(
-                        f"Animation direction: {self.animation.playback_direction.label}",
-                        size=11,
-                        color=COLORS.text_dim,
-                    ),
-                    ft.Text(
-                        "Keys: Space play/pause · ←/→ step · Home/End · "
-                        "O onion · G ground · P pixels",
-                        size=11,
-                        color=COLORS.text_dim,
-                    ),
+                    self._timeline_host,
                 ],
                 spacing=8,
                 tight=True,
             ),
-            padding=14,
-            width=342,
+            bgcolor=COLORS.surface,
+            padding=ft.Padding.only(left=16, right=16, top=12, bottom=14),
+            border_radius=ft.BorderRadius.only(bottom_left=14, bottom_right=14),
+            border=ft.Border.only(top=ft.BorderSide(1, COLORS.border)),
+        )
+        return ft.Container(
+            content=ft.Column(controls=[stage, strip], spacing=0, tight=True),
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=14,
+            expand=True,
         )
 
-    # ------------------------------------------------------------ selection UI
+    @staticmethod
+    def _section(title: str, *controls: ft.Control, note: str | None = None) -> ft.Control:
+        items: list[ft.Control] = [
+            ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
+        ]
+        items.extend(controls)
+        if note:
+            items.append(ft.Text(note, size=11, color=COLORS.text_dim))
+        return ft.Column(controls=items, spacing=8, tight=True)
+
+    def _build_inspector(self) -> ft.Control:
+        assert self.animation is not None
+        shortcuts = [
+            (["Space"], "play / pause"),
+            (["←", "→"], "step (Shift: 10)"),
+            (["Home", "End"], "first / last"),
+            (["O"], "onion skin"),
+            (["G"], "ground line"),
+            (["P"], "sharp pixels"),
+        ]
+        shortcut_rows = [
+            ft.Row(
+                controls=[
+                    ft.Row(controls=[keycap(key) for key in keys], spacing=4, width=96),
+                    ft.Text(text, size=11, color=COLORS.text_muted),
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+            for keys, text in shortcuts
+        ]
+        spacer = ft.Container(height=0)
+        return ft.Container(
+            width=INSPECTOR_WIDTH,
+            bgcolor=COLORS.surface,
+            border=ft.Border.all(1, COLORS.border),
+            border_radius=14,
+            padding=18,
+            content=ft.Column(
+                controls=[
+                    self._section(
+                        "Frame rate",
+                        ft.Row(
+                            controls=[
+                                self._fps_label,
+                                ft.Text("fps", size=13, color=COLORS.text_muted),
+                            ],
+                            spacing=6,
+                            vertical_alignment=ft.CrossAxisAlignment.END,
+                        ),
+                        ft.Row(controls=list(self._fps_presets.values()), spacing=6, wrap=False),
+                        ft.Container(content=self.fps_slider, margin=ft.Margin.only(left=-12, right=-12)),
+                    ),
+                    self._section("Speed", ft.Row(controls=[self.speed_dropdown])),
+                    spacer,
+                    self._section(
+                        "Stage",
+                        ft.Row(controls=[self.zoom_dropdown]),
+                        ft.Row(controls=[self.background_dropdown]),
+                        self.bg_color_row,
+                    ),
+                    spacer,
+                    self._section(
+                        "Guides",
+                        ft.Row(
+                            controls=[self.pixel_checkbox, self.grid_checkbox, self.ground_checkbox],
+                            spacing=6,
+                            run_spacing=6,
+                            wrap=True,
+                        ),
+                    ),
+                    spacer,
+                    self._section(
+                        "Onion skin",
+                        ft.Row(controls=[self.onion_dropdown]),
+                        self.onion_legend,
+                    ),
+                    spacer,
+                    self._section(
+                        "Keys",
+                        *shortcut_rows,
+                        note=(
+                            "Preview settings only. The saved animation keeps "
+                            f"{self.animation.fps} fps, "
+                            f"{'looping' if self.animation.loop else 'playing once'}, "
+                            f"{self.animation.playback_direction.label.lower()}."
+                        ),
+                    ),
+                ],
+                spacing=14,
+                tight=True,
+            ),
+        )
 
     def _update_approval_badge(
         self, character: Character, animation: Animation
@@ -816,7 +948,7 @@ class AnimationStudioView:
         prefs.frame_index = max(0, min(prefs.frame_index, len(self.frames) - 1))
         if prefs.pixel_perfect is None:
             prefs.pixel_perfect = default_pixel_perfect(result.width, result.height)
-        self.pixel_checkbox.value = bool(prefs.pixel_perfect)
+        self.pixel_checkbox.selected = bool(prefs.pixel_perfect)
         self._frame_size = (result.width, result.height)
         images = [frame.image for frame in self.frames]
         try:
@@ -898,13 +1030,14 @@ class AnimationStudioView:
             tight=True,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         )
-        self._timeline_cards = {}
+        self._strip_cells, self._strip_times, self._strip_marks = [], [], []
+        self._strip_row = None
         self._highlighted = -1
-        self._timeline_info.value = "0 frames"
+        self._timeline_info.value = ""
         self._timeline_host.content = self._placeholder(
-            "Timeline is unavailable until frames load."
+            "The timeline returns once frames load."
         )
-        self._frame_label.value = "Frame 0 / 0"
+        self._tc_frame.value, self._tc_total.value, self._tc_time.value = "–", "/ –", ""
         self._update_playback_buttons()
         self.app.page.update()
 
@@ -914,81 +1047,162 @@ class AnimationStudioView:
     # --------------------------------------------------------------- timeline
 
     def _build_timeline(self) -> None:
-        if not self.frames:
+        """Exposure strip: one cell per playback step, in playback order.
+
+        Ping-pong return steps are drawn faded (the same drawing shown again),
+        each cell is labelled with the time it appears, and the strip ends
+        with the loop point and total cycle time. Cells have a fixed width so
+        a drag across the strip maps directly to a step.
+        """
+        if not self.frames or self.controller is None:
             return
-        cards: list[ft.Control] = []
-        self._timeline_cards = {}
-        self._highlighted = -1
-        for index, frame in enumerate(self.frames):
-            thumb = render_thumbnail(
-                frame.image, size=TIMELINE_THUMB_SIZE, checkerboard=True
+        sequence = self.controller.sequence
+        thumbs = {
+            index: render_thumbnail(
+                self.frames[index].image, size=STRIP_THUMB_SIZE, checkerboard=True
             )
-            tile = ft.Container(
-                width=88,
-                padding=5,
-                bgcolor=COLORS.surface_alt,
+            for index in sorted(set(sequence))
+        }
+        seen: set[int] = set()
+        cells: list[ft.Control] = []
+        self._strip_cells, self._strip_times, self._strip_marks = [], [], []
+        self._highlighted = -1
+        for step, index in enumerate(sequence):
+            repeat = index in seen
+            seen.add(index)
+            mark = ft.Container(width=22, height=3, border_radius=2, bgcolor=None)
+            time_text = ft.Text("", size=10, color=COLORS.text_dim)
+            cell = ft.Container(
+                width=STRIP_THUMB_SIZE + 6,
+                height=STRIP_THUMB_SIZE + 6,
+                padding=2,
+                border_radius=7,
                 border=ft.Border.all(1, COLORS.border),
-                border_radius=8,
-                on_click=partial(self._on_timeline_click, index),
+                opacity=0.45 if repeat else 1.0,
+                content=ft.Image(
+                    src=thumbs[index],
+                    width=STRIP_THUMB_SIZE,
+                    height=STRIP_THUMB_SIZE,
+                    fit=ft.BoxFit.CONTAIN,
+                    border_radius=5,
+                ),
+                tooltip=(
+                    f"Frame {index + 1}" + (" (shown again on the way back)" if repeat else "")
+                ),
+            )
+            cells.append(
+                ft.Container(
+                    width=STRIP_STEP_WIDTH,
+                    content=ft.Column(
+                        controls=[
+                            mark,
+                            time_text,
+                            cell,
+                            ft.Text(
+                                f"{index + 1}",
+                                size=11,
+                                weight=ft.FontWeight.W_600,
+                                color=COLORS.text_dim if repeat else COLORS.text_muted,
+                            ),
+                        ],
+                        spacing=3,
+                        tight=True,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
+            self._strip_cells.append(cell)
+            self._strip_times.append(time_text)
+            self._strip_marks.append(mark)
+        self._loop_marker_text = ft.Text("", size=11, color=COLORS.text_muted)
+        cells.append(
+            ft.Container(
+                padding=ft.Padding.only(left=6, top=18),
                 content=ft.Column(
                     controls=[
-                        ft.Image(
-                            src=thumb,
-                            width=TIMELINE_THUMB_SIZE,
-                            height=TIMELINE_THUMB_SIZE,
-                            fit=ft.BoxFit.CONTAIN,
-                            border_radius=4,
+                        ft.Icon(
+                            ft.Icons.REPEAT_ROUNDED if self.controller.loop else ft.Icons.STOP_ROUNDED,
+                            size=18,
+                            color=COLORS.accent if self.controller.loop else COLORS.text_dim,
                         ),
-                        ft.Text(
-                            f"#{index + 1}",
-                            size=10,
-                            weight=ft.FontWeight.W_600,
-                            color=COLORS.text,
-                        ),
+                        self._loop_marker_text,
                     ],
                     spacing=2,
                     tight=True,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             )
-            self._timeline_cards[index] = tile
-            cards.append(tile)
-        self._update_timeline_info()
+        )
+        row = ft.Row(controls=cells, spacing=0, tight=True)
+        self._strip_row = row
         self._timeline_host.content = ft.Row(
-            controls=cards,
-            spacing=8,
+            controls=[
+                ft.GestureDetector(
+                    content=row,
+                    mouse_cursor=ft.MouseCursor.CLICK,
+                    on_tap_down=self._on_strip_tap,
+                    on_horizontal_drag_start=self._on_strip_drag,
+                    on_horizontal_drag_update=self._on_strip_drag,
+                    drag_interval=16,
+                )
+            ],
             scroll=ft.ScrollMode.AUTO,
         )
+        self._update_timeline_info()
 
     def _update_timeline_info(self) -> None:
-        """Frame count plus real timing of one cycle at the current preview rate."""
-        if not self.frames:
-            return
-        count = len(self.frames)
-        text = f"{count} frame{'s' if count != 1 else ''}"
+        """Cycle summary plus per-step start times at the current preview rate."""
         controller = self.controller
-        if controller is not None and controller.sequence:
-            steps = len(controller.sequence)
-            cycle = steps / controller.rate
-            per_frame_ms = 1000 / controller.rate
-            label = "cycle" if controller.loop else "play-through"
-            text += (
-                f" · {_format_seconds(cycle)} per {label} at "
-                f"{controller.rate:g} fps ({per_frame_ms:.0f} ms/frame)"
-            )
-        self._timeline_info.value = text
-
-    def _on_timeline_click(self, index: int, _event: object = None) -> None:
-        if self.controller is None or self._disposed:
+        if not self.frames or controller is None or not controller.sequence:
             return
-        now = asyncio.get_running_loop().time()
+        steps = len(controller.sequence)
+        rate = controller.rate
+        cycle = steps / rate
+        kind = "loop" if controller.loop else "play-through"
+        count = len(self.frames)
+        self._timeline_info.value = (
+            f"{count} drawing{'s' if count != 1 else ''}, {steps} steps, "
+            f"{_format_seconds(cycle)} {kind} at {rate:g} fps"
+        )
+        for step, text in enumerate(self._strip_times):
+            text.value = f"{round(step * 1000 / rate)} ms"
+        marker = getattr(self, "_loop_marker_text", None)
+        if marker is not None:
+            marker.value = _format_seconds(cycle)
+
+    def _step_from_x(self, x: float) -> int | None:
+        if not self._strip_cells:
+            return None
+        step = int(x // STRIP_STEP_WIDTH)
+        return max(0, min(len(self._strip_cells) - 1, step))
+
+    def _scrub_to_step(self, step: int | None) -> None:
+        if step is None or self.controller is None or self._disposed:
+            return
+        sequence = self.controller.sequence
+        if not sequence:
+            return
         if self.controller.is_playing:
-            self.controller.pause(now)
+            self.controller.pause(self._now())
         self._play_token += 1
-        self.controller.set_current_frame(index)
+        self.controller.set_step(step)
         self._display_frame(self.controller.current_frame)
         self._update_playback_buttons()
         self.app.page.update()
+
+    def _on_strip_tap(self, event: ft.TapEvent) -> None:
+        position = getattr(event, "local_position", None)
+        if position is not None:
+            self._scrub_to_step(self._step_from_x(position.x))
+
+    def _on_strip_drag(self, event: object) -> None:
+        position = getattr(event, "local_position", None)
+        if position is not None:
+            self._scrub_to_step(self._step_from_x(position.x))
+
+    def _on_timeline_click(self, index: int, _event: object = None) -> None:
+        """Jump to drawing ``index`` (kept for callers that address frames)."""
+        self._jump_to(index)
 
     def _render_params(self) -> RenderParams:
         prefs = self.prefs
@@ -1039,6 +1253,7 @@ class AnimationStudioView:
             pixel_perfect=pixel,
             onion=ghosts,
             ground_y=ground_y if ground else None,
+            stage=True,
         )
 
     def _store_render_locked(
@@ -1079,26 +1294,54 @@ class AnimationStudioView:
             self._preview_host.content = image
         else:
             image.src = data
-        self._frame_label.value = f"Frame {index + 1} / {count}"
-        if self._highlighted != index:
-            old = self._timeline_cards.get(self._highlighted)
-            if old is not None:
-                old.border = ft.Border.all(1, COLORS.border)
-            new = self._timeline_cards.get(index)
-            if new is not None:
-                new.border = ft.Border.all(2, COLORS.accent)
-            self._highlighted = index
+        step = self.controller.position
+        self._tc_frame.value = f"{index + 1}"
+        self._tc_total.value = f"/ {count}"
+        self._tc_time.value = f"{step * 1000 / self.controller.rate:.0f} ms"
+        if self._highlighted != step:
+            self._set_step_highlight(self._highlighted, False)
+            self._set_step_highlight(step, True)
+            self._highlighted = step
+
+    def _set_step_highlight(self, step: int, on: bool) -> None:
+        if not 0 <= step < len(self._strip_cells):
+            return
+        self._strip_cells[step].border = ft.Border.all(
+            2 if on else 1, COLORS.playhead if on else COLORS.border
+        )
+        self._strip_cells[step].bgcolor = COLORS.playhead_soft if on else None
+        self._strip_marks[step].bgcolor = COLORS.playhead if on else None
+        self._strip_times[step].color = COLORS.playhead if on else COLORS.text_dim
+        self._strip_times[step].weight = ft.FontWeight.W_600 if on else None
 
     # --------------------------------------------------------------- playback
 
     def _update_playback_buttons(self) -> None:
         ready = self.controller is not None and bool(self.frames)
         playing = bool(self.controller and self.controller.is_playing)
-        self.play_button.disabled = not ready or playing
-        self.pause_button.disabled = not ready or not playing
-        self.stop_button.disabled = not ready
-        self.prev_button.disabled = not ready
-        self.next_button.disabled = not ready
+        self.play_button.disabled = not ready
+        self.play_button.icon = ft.Icons.PAUSE_ROUNDED if playing else ft.Icons.PLAY_ARROW_ROUNDED
+        self.play_button.tooltip = "Pause (Space)" if playing else "Play (Space)"
+        for button in (self.first_button, self.prev_button, self.next_button, self.last_button):
+            button.disabled = not ready
+
+    def _on_toggle_play(self, _event: object = None) -> None:
+        if self.controller is not None and self.controller.is_playing:
+            self._on_pause()
+        else:
+            self._on_play()
+
+    def _on_first(self, _event: object = None) -> None:
+        self._jump_to(0)
+
+    def _on_last(self, _event: object = None) -> None:
+        if self.controller is not None:
+            self._jump_to(self.controller.frame_count - 1)
+
+    def _on_loop_toggle(self, _event: object = None) -> None:
+        if self.prefs is None:
+            return
+        self._apply_loop(not self.prefs.loop)
 
     def _on_play(self, _event: object = None) -> None:
         if self._disposed or self.controller is None or self.controller.is_playing:
@@ -1283,18 +1526,27 @@ class AnimationStudioView:
         if value == self.prefs.fps:
             return
         self.prefs.fps = value
-        self._fps_label.value = f"{value} fps"
+        self._fps_label.value = f"{value}"
+        self._hud_fps.value = f"{value} fps"
+        self._sync_fps_presets()
         if self.controller is not None:
             self.controller.configure(fps=value, now=self._now())
             self._restart_play_loop()
         self._update_timeline_info()
         self.app.page.update()
 
+    def _on_fps_preset(self, rate: int, _event: object = None) -> None:
+        if self.prefs is None or rate == self.prefs.fps:
+            return
+        self.fps_slider.value = float(rate)
+        self._on_fps_slider(types.SimpleNamespace(control=self.fps_slider))
+
     def _on_speed_changed(self, event: ft.Event[ft.Dropdown]) -> None:
-        if self.prefs is None or not event.control.value:
+        value = _choice(event)
+        if self.prefs is None or not value:
             return
         try:
-            speed = float(event.control.value)
+            speed = float(value)
         except ValueError:
             return
         self.prefs.speed = speed
@@ -1305,24 +1557,32 @@ class AnimationStudioView:
         self.app.page.update()
 
     def _on_loop_changed(self, event: ft.Event[ft.Checkbox]) -> None:
+        self._apply_loop(_toggled(event))
+
+    def _apply_loop(self, loop: bool) -> None:
         if self.prefs is None:
             return
-        loop = bool(event.control.value)
         self.prefs.loop = loop
+        self.loop_button.selected = loop
         if self.controller is not None:
             self.controller.configure(loop=loop, now=self._now())
             self._restart_play_loop()
             if self.prefs.onion_skin > 0:
                 # Ghost wrap-around at the ends depends on looping.
                 self._refresh_render()
+            # Ping-pong sequences differ between looping and playing once.
+            self._build_timeline()
+            self._highlighted = -1
+            self._display_frame(self.controller.current_frame)
         self._update_timeline_info()
         self._update_playback_buttons()
         self.app.page.update()
 
     def _on_background_changed(self, event: ft.Event[ft.Dropdown]) -> None:
-        if self.prefs is None or not event.control.value:
+        value = _choice(event)
+        if self.prefs is None or not value:
             return
-        self.prefs.background = event.control.value
+        self.prefs.background = value
         self.bg_color_row.visible = self.prefs.background == "color"
         self._clear_render_cache()
         if self.controller is not None:
@@ -1350,10 +1610,11 @@ class AnimationStudioView:
         self.app.page.update()
 
     def _on_zoom_changed(self, event: ft.Event[ft.Dropdown]) -> None:
-        if self.prefs is None or not event.control.value:
+        value = _choice(event)
+        if self.prefs is None or not value:
             return
         try:
-            zoom = float(event.control.value)
+            zoom = float(value)
         except ValueError:
             return
         self.prefs.zoom = zoom
@@ -1366,7 +1627,7 @@ class AnimationStudioView:
     def _on_grid_changed(self, event: ft.Event[ft.Checkbox]) -> None:
         if self.prefs is None:
             return
-        self.prefs.grid = bool(event.control.value)
+        self.prefs.grid = _toggled(event)
         self._clear_render_cache()
         if self.controller is not None:
             self._display_frame(self.controller.current_frame)
@@ -1382,15 +1643,16 @@ class AnimationStudioView:
     def _on_pixel_changed(self, event: ft.Event[ft.Checkbox]) -> None:
         if self.prefs is None:
             return
-        self.prefs.pixel_perfect = bool(event.control.value)
+        self.prefs.pixel_perfect = _toggled(event)
         self._refresh_render()
         self.app.page.update()
 
     def _on_onion_changed(self, event: ft.Event[ft.Dropdown]) -> None:
-        if self.prefs is None or not event.control.value:
+        value = _choice(event)
+        if self.prefs is None or not value:
             return
         try:
-            depth = int(event.control.value)
+            depth = int(value)
         except ValueError:
             return
         self.prefs.onion_skin = max(0, min(MAX_ONION_SKIN, depth))
@@ -1401,7 +1663,7 @@ class AnimationStudioView:
     def _on_ground_changed(self, event: ft.Event[ft.Checkbox]) -> None:
         if self.prefs is None:
             return
-        self.prefs.ground_line = bool(event.control.value)
+        self.prefs.ground_line = _toggled(event)
         self._refresh_render()
         self.app.page.update()
 
@@ -1473,18 +1735,18 @@ class AnimationStudioView:
         elif action == "onion":
             depth = 0 if self.prefs.onion_skin else 1
             self.prefs.onion_skin = depth
-            self.onion_dropdown.value = str(depth)
+            self.onion_dropdown.selected = [str(depth)]
             self.onion_legend.visible = depth > 0
             self._refresh_render()
             self.app.page.update()
         elif action == "ground":
             self.prefs.ground_line = not self.prefs.ground_line
-            self.ground_checkbox.value = self.prefs.ground_line
+            self.ground_checkbox.selected = self.prefs.ground_line
             self._refresh_render()
             self.app.page.update()
         elif action == "pixel":
             self.prefs.pixel_perfect = not self.prefs.pixel_perfect
-            self.pixel_checkbox.value = self.prefs.pixel_perfect
+            self.pixel_checkbox.selected = self.prefs.pixel_perfect
             self._refresh_render()
             self.app.page.update()
 

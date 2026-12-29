@@ -7,6 +7,13 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Animation Studio redesign**: screening-room layout with a dark stage,
+  floating transport (single play/pause toggle, big timecode), and an
+  exposure-sheet timeline that shows the real playback order (ping-pong
+  return steps faded), per-step times, the loop point, an amber playhead,
+  and drag-to-scrub. Inspector rebuilt with FPS presets, segmented controls,
+  guide chips, and keycaps. New theme tokens for the stage, playhead, and
+  onion colours.
 - **Animation Studio review tools**: pixel-perfect scaling (default for frames
   up to 256 px), onion skin (1–2 frames each side, tinted earlier/later),
   ground line, cycle timing in the timeline header, and keyboard shortcuts

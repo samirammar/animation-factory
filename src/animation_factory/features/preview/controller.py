@@ -70,6 +70,20 @@ class PreviewController:
         return self._current_frame
 
     @property
+    def position(self) -> int:
+        """Index of the visible step within :attr:`sequence`.
+
+        Differs from :attr:`current_frame` for ping-pong playback, where a
+        frame appears twice per cycle (once going forth, once coming back).
+        """
+        if not self._sequence:
+            return 0
+        step = int(math.floor(self._cursor))
+        if self._loop:
+            return step % len(self._sequence)
+        return max(0, min(len(self._sequence) - 1, step))
+
+    @property
     def is_playing(self) -> bool:
         return self._anchor_time is not None
 
@@ -220,6 +234,25 @@ class PreviewController:
         self._anchor_cursor = self._cursor
         self._finished = False
         return clamped
+
+    def set_step(self, step: int, *, now: float | None = None) -> int:
+        """Show the frame at playback step ``step`` (scrubbing the timeline).
+
+        Unlike :meth:`set_current_frame`, this keeps the exact position for
+        frames that appear twice in a ping-pong cycle.
+        """
+        if not self._sequence:
+            return 0
+        if self._anchor_time is not None and now is not None:
+            self.pause(now)
+        elif self._anchor_time is not None:
+            self._anchor_time = None
+        clamped = max(0, min(len(self._sequence) - 1, int(step)))
+        self._current_frame = self._sequence[clamped]
+        self._cursor = float(clamped)
+        self._anchor_cursor = self._cursor
+        self._finished = False
+        return self._current_frame
 
     def configure(
         self,

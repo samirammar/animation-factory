@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shutil
-import subprocess
-import sys
 import re
 import threading
 from collections import Counter
@@ -18,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import flet as ft
 
+from ...utils.system import open_path
 from ...core import godot_export_service, processing_service, quality_service
 from ...core.godot_export_service import (
     ExportResult,
@@ -167,16 +165,7 @@ def _clip(value: str, limit: int = 1200) -> str:
 
 
 def _open_in_file_manager(path: Path) -> None:
-    if os.name == "nt":
-        os.startfile(str(path))  # type: ignore[attr-defined]
-        return
-    command = ["open", str(path)] if sys.platform == "darwin" else ["xdg-open", str(path)]
-    subprocess.Popen(
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    open_path(path)
 
 
 class GodotExportView:

@@ -148,7 +148,7 @@ class PivotConfig(BaseModel):
 class BackgroundRemovalMode(StrEnum):
     NONE = "none"
     COLOR = "color"
-    GREEN_SCREEN = "green_screen"
+    SCREEN = "screen"
     REMBG = "rembg"
 
     @property
@@ -156,7 +156,7 @@ class BackgroundRemovalMode(StrEnum):
         return {
             BackgroundRemovalMode.NONE: "Already transparent (none)",
             BackgroundRemovalMode.COLOR: "Color keying",
-            BackgroundRemovalMode.GREEN_SCREEN: "Green screen (all green, clean edges)",
+            BackgroundRemovalMode.SCREEN: "Screen color (all of it, clean edges)",
             BackgroundRemovalMode.REMBG: "AI (rembg)",
         }[self]
 

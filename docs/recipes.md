@@ -40,7 +40,7 @@ A recipe is a JSON file. Paths are relative to the recipe file.
   "loop": true,
   "frame_width": 128,
   "frame_height": 128,
-  "style_prompt": "Hand-drawn 2D game sprite, side view facing right, full body, flat #00FF00 background. Match the attached model sheet exactly.",
+  "style_prompt": "Hand-drawn 2D game sprite, side view facing right, full body. Match the attached model sheet exactly.",
   "references": ["refs/ahmose_model_sheet.png"],
   "frames": [
     { "prompt": "Standing, weight even, chest at rest.", "pose": "poses/idle_01.png" },
@@ -56,7 +56,8 @@ A recipe is a JSON file. Paths are relative to the recipe file.
 | `fps`, `loop`, `direction` | 12, true, forward | Playback. |
 | `frame_width`, `frame_height` | source size | Output frame size. |
 | `scale_mode`, `pivot` | match, bottom_center | How frames are sized and anchored. `match` evens out the character's size across frames before fitting, since image models draw it a little bigger or smaller each time. |
-| `background` | green screen | Background removal. Green screen clears all green, including gaps between arm and body, and cleans green edges. |
+| `screen_color` | `auto` | The flat colour the art is drawn on, then removed: `#00FF00` green, `#FF00FF` magenta or `#0000FF` blue. `auto` picks the one that clashes least with the reference images, so a green character is drawn on magenta. Komaya adds the background line to every prompt, so leave the background out of your prompts. |
+| `background` | screen | Background removal. The screen key clears that colour everywhere, including gaps between arm and body, and cleans tinted edges. |
 | `style_prompt` | empty | Put before every frame's prompt. |
 | `references` | none | Images sent with every frame, such as the model sheet. |
 | `frames` | required | Each frame has a `prompt` (with an optional `pose` image) or a ready `image`. |

@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import (
@@ -55,7 +56,9 @@ from .models import (
     Project,
     QualitySeverity,
     ScaleMode,
+    normalize_hex_color,
 )
+from ..processing.background import SCREEN_COLORS, choose_screen_color
 from .project_manager import ProjectManager, ProjectValidationError
 
 logger = logging.getLogger(__name__)
@@ -102,10 +105,12 @@ class ClipRecipe(BaseModel):
     frame_height: int | None = Field(default=None, ge=8, le=4096)
     scale_mode: ScaleMode = ScaleMode.MATCH
     pivot: PivotMode = PivotMode.BOTTOM_CENTER
-    # Generated art is drawn on flat green by default and keyed out.
+    # Generated art is drawn on a flat screen colour and keyed out. "auto"
+    # picks the colour that clashes least with the reference images.
+    screen_color: str = "auto"
     background: BackgroundRemovalConfig = Field(
         default_factory=lambda: BackgroundRemovalConfig(
-            mode=BackgroundRemovalMode.GREEN_SCREEN, color="#00FF00", tolerance=35
+            mode=BackgroundRemovalMode.SCREEN, color="#00FF00", tolerance=35
         )
     )
     style_prompt: str = ""
@@ -114,6 +119,17 @@ class ClipRecipe(BaseModel):
     regenerate_on: list[QualitySeverity] = Field(
         default_factory=lambda: [QualitySeverity.ERROR]
     )
+
+    @field_validator("screen_color")
+    @classmethod
+    def _check_screen_color(cls, value: str) -> str:
+        value = value.strip()
+        if value.lower() == "auto":
+            return "auto"
+        color = normalize_hex_color(value)
+        if color not in SCREEN_COLORS:
+            raise ValueError("screen_color must be auto, #00FF00, #FF00FF or #0000FF")
+        return color
 
     @field_validator("version")
     @classmethod
@@ -260,6 +276,31 @@ def _ensure_targets(project: Project, recipe: ClipRecipe) -> tuple[str, str]:
     return character.id, animation.id
 
 
+def screen_prompt(color: str) -> str:
+    name = SCREEN_COLORS.get(color, color)
+    return (
+        f"Background: plain flat pure {name} {color} everywhere around the character, "
+        "no ground, no shadow, no gradient, no text, nothing else in the image. "
+        f"Do not use {name} anywhere on the character."
+    )
+
+
+def resolve_screen_color(recipe: ClipRecipe, base: Path, log: Log = logger.info) -> ClipRecipe:
+    """Fix the screen colour for this run; "auto" measures the reference images."""
+    if recipe.background.mode is not BackgroundRemovalMode.SCREEN:
+        return recipe
+    color = recipe.screen_color
+    if color == "auto":
+        references = []
+        for ref in recipe.references:
+            with Image.open(base / ref) as image:
+                references.append(image.convert("RGBA"))
+        color = choose_screen_color(references)
+        log(f"Screen color: {SCREEN_COLORS[color]} {color} (clashes least with the references)")
+    background = recipe.background.model_copy(update={"color": color})
+    return recipe.model_copy(update={"background": background})
+
+
 def _generate_frame(
     generator: ImageGenerator,
     recipe: ClipRecipe,
@@ -269,7 +310,10 @@ def _generate_frame(
     attempts: int,
 ) -> None:
     frame = recipe.frames[index]
-    prompt = "\n\n".join(part for part in (recipe.style_prompt.strip(), frame.prompt.strip()) if part)
+    parts = [recipe.style_prompt.strip(), frame.prompt.strip()]
+    if recipe.background.mode is BackgroundRemovalMode.SCREEN:
+        parts.append(screen_prompt(recipe.background.color))
+    prompt = "\n\n".join(part for part in parts if part)
     images = tuple(base / ref for ref in recipe.references)
     if frame.pose:
         images = (*images, base / frame.pose)
@@ -322,6 +366,7 @@ def run_pipeline(
         raise ProjectValidationError("The project is not bound to a folder.")
     folder = generated_dir(project, recipe)
     folder.mkdir(parents=True, exist_ok=True)
+    recipe = resolve_screen_color(recipe, base, log)
     character_id, animation_id = _ensure_targets(project, recipe)
     frames = [_frame_path(folder, i) for i in range(len(recipe.frames))]
     result = PipelineResult(character_id, animation_id, frames)

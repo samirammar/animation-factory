@@ -131,3 +131,23 @@ def test_recipe_errors_name_the_problem(tmp_path: Path) -> None:
     bad.write_text("{", encoding="utf-8")
     with pytest.raises(ProjectValidationError, match="not valid JSON"):
         pipeline_service.load_recipe(bad)
+
+
+def test_auto_screen_color_avoids_a_green_character(manager, tmp_path: Path) -> None:
+    from PIL import Image, ImageDraw
+
+    path = _recipe(tmp_path)
+    green = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(green).rectangle((16, 8, 48, 60), fill=(40, 210, 70, 255))
+    green.save(tmp_path / "model_sheet.png")
+    recipe, base = pipeline_service.load_recipe(path)
+    resolved = pipeline_service.resolve_screen_color(recipe, base, log=lambda _m: None)
+    assert resolved.background.color in ("#FF00FF", "#0000FF")
+    assert "green" not in pipeline_service.screen_prompt(resolved.background.color)
+
+
+def test_fixed_screen_color_is_used_in_prompts(manager, tmp_path: Path) -> None:
+    recipe, base = pipeline_service.load_recipe(_recipe(tmp_path, screen_color="#ff00ff"))
+    resolved = pipeline_service.resolve_screen_color(recipe, base)
+    assert resolved.background.color == "#FF00FF"
+    assert "magenta #FF00FF" in pipeline_service.screen_prompt("#FF00FF")

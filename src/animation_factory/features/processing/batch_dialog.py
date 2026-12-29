@@ -88,8 +88,8 @@ class BatchProcessDialog:
             bg_text = "background kept"
         elif background.mode is BackgroundRemovalMode.COLOR:
             bg_text = f"color {background.color} (tol {background.tolerance})"
-        elif background.mode is BackgroundRemovalMode.GREEN_SCREEN:
-            bg_text = "green screen"
+        elif background.mode is BackgroundRemovalMode.SCREEN:
+            bg_text = f"screen {background.color}"
         else:
             bg_text = "AI rembg"
         normalization = animation.processing.normalization

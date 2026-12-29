@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import flet as ft
 from pydantic import ValidationError
 
+from ...processing.background import SCREEN_COLORS
 from ...core import character_service, processing_service
 from ...core.constants import MAX_FRAME_SIZE, MIN_FRAME_SIZE
 from ...core.models import (
@@ -780,7 +781,10 @@ class ProcessingDialog:
 
     def _update_bg_visibility(self) -> None:
         mode = self.bg_mode_dropdown.value or BackgroundRemovalMode.NONE.value
-        self.bg_color_row.visible = mode == BackgroundRemovalMode.COLOR.value
+        self.bg_color_row.visible = mode in (
+            BackgroundRemovalMode.COLOR.value,
+            BackgroundRemovalMode.SCREEN.value,
+        )
         self.bg_tolerance_field.visible = mode == BackgroundRemovalMode.COLOR.value
         self.bg_note.visible = mode == BackgroundRemovalMode.COLOR.value
         self.rembg_note.visible = mode == BackgroundRemovalMode.REMBG.value
@@ -994,6 +998,13 @@ class ProcessingDialog:
         self.app.page.update()
 
     def _on_bg_mode_change(self, _event: object = None) -> None:
+        if self.bg_mode_dropdown.value == BackgroundRemovalMode.SCREEN.value and (
+            (self.bg_color_field.value or "").strip().upper() not in SCREEN_COLORS
+        ):
+            # A screen key needs a strong colour; start from green.
+            self.bg_color_field.value = "#00FF00"
+            self.bg_color_field.error = None
+            self.color_swatch.bgcolor = "#00FF00"
         self._update_bg_visibility()
         self._mark_stale()
         self.app.page.update()

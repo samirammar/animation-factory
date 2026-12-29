@@ -20,8 +20,10 @@ This project follows semantic versioning once public releases begin.
   missing frames, processes and checks them, redraws flagged or empty frames,
   then exports a sprite sheet, Godot files and a preview video. It never
   approves a clip. See `docs/recipes.md`.
-- **Green screen background mode**: clears every green pixel, including
-  enclosed gaps, with soft edges and green spill removed.
+- **Screen color background mode**: keys out a green, magenta or blue
+  screen everywhere, including enclosed gaps, with soft edges and colour
+  spill removed. Recipes pick the screen colour automatically from the
+  reference images, so a green character is drawn on magenta.
 - **Match character size scaling**: evens out the character's size across
   frames before the shared fit, for art from image models.
 - **Show the browser window** setting: run browser generation in a visible

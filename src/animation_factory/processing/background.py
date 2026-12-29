@@ -132,6 +132,40 @@ def remove_background_color(
     return Image.fromarray(out, mode="RGBA")
 
 
+def remove_green_screen(
+    image: Image.Image,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Image.Image:
+    """Key out a flat green screen everywhere, including enclosed gaps.
+
+    A pixel's transparency comes from how much greener it is than red or blue,
+    so anti-aliased edges get partial alpha. Green spill on the remaining
+    pixels is pulled back, and specks smaller than 200 pixels are dropped.
+    """
+    _check_cancel(cancel_event)
+    rgba = np.asarray(_rgba_image(image), dtype=np.uint8)
+    if rgba.size == 0:
+        raise BackgroundRemovalError("Cannot remove the background of an empty image.")
+    r, g, b = (rgba[..., i].astype(np.int16) for i in range(3))
+    others = np.maximum(r, b)
+    greenness = g - others
+    # Fully opaque at greenness <= 30, fully clear at >= 120.
+    alpha = (np.clip((120 - greenness) / 90.0, 0.0, 1.0) * 255).astype(np.uint8)
+    alpha = np.minimum(alpha, rgba[..., 3])
+    _check_cancel(cancel_event)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (alpha > 0).astype(np.uint8), connectivity=8
+    )
+    keep = np.zeros(count, dtype=bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 200
+    alpha[~keep[labels]] = 0
+    green = np.where(alpha == 255, np.minimum(g, others + 12), np.minimum(g, others))
+    out = np.dstack([r, green, b, alpha]).clip(0, 255).astype(np.uint8)
+    out[alpha == 0, :3] = 0
+    return Image.fromarray(out, mode="RGBA")
+
+
 def remove_background_rembg(
     image: Image.Image,
     *,
@@ -192,6 +226,8 @@ def apply_background_removal(
         return remove_background_color(
             image, color, tolerance=tolerance, cancel_event=cancel_event
         )
+    if mode == "green_screen":
+        return remove_green_screen(image, cancel_event=cancel_event)
     if mode == "rembg":
         return remove_background_rembg(image, cancel_event=cancel_event)
     raise BackgroundRemovalError(f"Unknown background removal mode: '{mode}'.")
@@ -203,5 +239,6 @@ __all__ = [
     "parse_hex_color",
     "remove_background_color",
     "remove_background_rembg",
+    "remove_green_screen",
     "sample_border_color",
 ]

@@ -55,8 +55,8 @@ A recipe is a JSON file. Paths are relative to the recipe file.
 | `character`, `animation` | required | Names in the project. Created if missing. Rebuilding replaces the animation's frames. |
 | `fps`, `loop`, `direction` | 12, true, forward | Playback. |
 | `frame_width`, `frame_height` | source size | Output frame size. |
-| `scale_mode`, `pivot` | fit, bottom_center | How frames are fitted and anchored. |
-| `background` | green key, tolerance 35 | Background removal settings. |
+| `scale_mode`, `pivot` | match, bottom_center | How frames are sized and anchored. `match` evens out the character's size across frames before fitting, since image models draw it a little bigger or smaller each time. |
+| `background` | green screen | Background removal. Green screen clears all green, including gaps between arm and body, and cleans green edges. |
 | `style_prompt` | empty | Put before every frame's prompt. |
 | `references` | none | Images sent with every frame, such as the model sheet. |
 | `frames` | required | Each frame has a `prompt` (with an optional `pose` image) or a ready `image`. |

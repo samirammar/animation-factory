@@ -52,6 +52,7 @@ MODEL_EXAMPLES: dict[ImageProvider, str] = {
     ImageProvider.OPENAI: "gpt-image-2",
 }
 BROWSER_PROFILE_FOLDER = "browser-profile"
+KEYCHAIN_ARGS = ["--use-mock-keychain", "--password-store=basic"]
 BROWSER_NEEDS_PLAYWRIGHT = (
     "The browser route needs the Playwright package. Install it with "
     "'uv sync', then restart the app."
@@ -364,8 +365,11 @@ def browser_profile_dir(settings: GenerationSettings, data_dir: Path) -> Path:
 class BrowserGenerator:
     """Send one request through the Gemini website in a dedicated Chrome profile."""
 
-    def __init__(self, url: str, profile_dir: Path, *, timeout_s: float = 300.0) -> None:
+    def __init__(
+        self, url: str, profile_dir: Path, *, visible: bool = True, timeout_s: float = 300.0
+    ) -> None:
         self.url = url
+        self.visible = visible
         self.profile_dir = Path(profile_dir)
         self.timeout_s = timeout_s
 
@@ -373,7 +377,13 @@ class BrowserGenerator:
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         try:
             return pw.chromium.launch_persistent_context(
-                str(self.profile_dir), channel="chrome", headless=False, viewport={"width": 1280, "height": 900}
+                str(self.profile_dir),
+                channel="chrome",
+                headless=not self.visible,
+                viewport={"width": 1280, "height": 900},
+                # Playwright's defaults give Chrome a fake keychain, so it cannot
+                # read the sign-in cookies saved when the user signed in.
+                ignore_default_args=KEYCHAIN_ARGS,
             )
         except Exception as exc:  # Playwright raises its own Error type
             raise GenerationError(f"Could not start Google Chrome: {exc}") from exc
@@ -400,7 +410,9 @@ class BrowserGenerator:
                 deadline = time.monotonic() + self.timeout_s
                 while page.locator(_GEMINI_IMAGE).count() <= before:
                     if time.monotonic() > deadline:
-                        raise GenerationError("Gemini did not return an image in time.")
+                        raise GenerationError(
+                            "Gemini did not return an image in time." + self._explain(page)
+                        )
                     page.wait_for_timeout(3000)
                 page.wait_for_timeout(4000)  # let the full-size image finish loading
                 data_url = page.evaluate(_SAVE_LAST_IMAGE_JS)
@@ -409,6 +421,23 @@ class BrowserGenerator:
         if not isinstance(data_url, str) or "," not in data_url:
             raise GenerationError("Could not read the image from the Gemini page.")
         return to_png(base64.b64decode(data_url.split(",", 1)[1]))
+
+    def _explain(self, page) -> str:
+        """Save a screenshot of the page and return Gemini's last reply, for the error."""
+        parts = []
+        try:
+            reply = page.locator("message-content").last.inner_text(timeout=2000).strip()
+            if reply:
+                parts.append(f" Gemini replied: {reply[:300]}")
+        except Exception:  # noqa: BLE001 - best effort only
+            pass
+        try:
+            shot = self.profile_dir.parent / "browser-last-failure.png"
+            page.screenshot(path=str(shot))
+            parts.append(f" Screenshot: {shot}")
+        except Exception:  # noqa: BLE001 - best effort only
+            pass
+        return "".join(parts)
 
     def sign_in(self) -> None:
         """Open plain Chrome on this profile and wait until the user closes it.
@@ -483,7 +512,11 @@ def make_generator(
     http: HttpClient | None = None,
 ) -> ImageGenerator:
     if settings.route is GenerationRoute.BROWSER:
-        return BrowserGenerator(settings.browser_url, browser_profile_dir(settings, data_dir))
+        return BrowserGenerator(
+            settings.browser_url,
+            browser_profile_dir(settings, data_dir),
+            visible=settings.browser_visible,
+        )
     return make_api_client(settings, env=env, http=http)
 
 

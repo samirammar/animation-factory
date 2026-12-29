@@ -79,6 +79,10 @@ class SettingsView:
             expand=True,
         )
         self.browser_status = ft.Text(size=12, color=COLORS.text_muted)
+        self.browser_visible_switch = ft.Switch(
+            value=gen.browser_visible,
+            active_color=COLORS.accent,
+        )
         self.sign_in_button = secondary_button(
             "Open browser to sign in",
             icon=ft.Icons.LOGIN,
@@ -258,6 +262,11 @@ class SettingsView:
             ft.Row(
                 controls=[self.browser_url_field],
                 vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+            self._setting_row(
+                "Show the browser window",
+                "Watch Chrome while it generates. Turn off to run it in the background.",
+                self.browser_visible_switch,
             ),
             ft.Row(controls=[self.sign_in_button]),
         ]
@@ -554,6 +563,7 @@ class SettingsView:
                     "model": model,
                     "browser_url": (self.browser_url_field.value or "").strip()
                     or current.browser_url,
+                    "browser_visible": bool(self.browser_visible_switch.value),
                     "max_attempts": attempts,
                 }
             )

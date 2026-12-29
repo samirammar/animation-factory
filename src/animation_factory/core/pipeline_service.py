@@ -100,12 +100,12 @@ class ClipRecipe(BaseModel):
     direction: PlaybackDirection = PlaybackDirection.FORWARD
     frame_width: int | None = Field(default=None, ge=8, le=4096)
     frame_height: int | None = Field(default=None, ge=8, le=4096)
-    scale_mode: ScaleMode = ScaleMode.FIT
+    scale_mode: ScaleMode = ScaleMode.MATCH
     pivot: PivotMode = PivotMode.BOTTOM_CENTER
     # Generated art is drawn on flat green by default and keyed out.
     background: BackgroundRemovalConfig = Field(
         default_factory=lambda: BackgroundRemovalConfig(
-            mode=BackgroundRemovalMode.COLOR, color="#00FF00", tolerance=35
+            mode=BackgroundRemovalMode.GREEN_SCREEN, color="#00FF00", tolerance=35
         )
     )
     style_prompt: str = ""

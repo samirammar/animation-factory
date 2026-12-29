@@ -148,6 +148,7 @@ class PivotConfig(BaseModel):
 class BackgroundRemovalMode(StrEnum):
     NONE = "none"
     COLOR = "color"
+    GREEN_SCREEN = "green_screen"
     REMBG = "rembg"
 
     @property
@@ -155,18 +156,21 @@ class BackgroundRemovalMode(StrEnum):
         return {
             BackgroundRemovalMode.NONE: "Already transparent (none)",
             BackgroundRemovalMode.COLOR: "Color keying",
+            BackgroundRemovalMode.GREEN_SCREEN: "Green screen (all green, clean edges)",
             BackgroundRemovalMode.REMBG: "AI (rembg)",
         }[self]
 
 
 class ScaleMode(StrEnum):
     FIT = "fit"
+    MATCH = "match"
     NONE = "none"
 
     @property
     def label(self) -> str:
         return {
             ScaleMode.FIT: "Fit uniformly (shared scale)",
+            ScaleMode.MATCH: "Match character size, then fit",
             ScaleMode.NONE: "Canvas only (no scaling)",
         }[self]
 
@@ -717,6 +721,8 @@ class GenerationSettings(BaseModel):
     model: str = Field(default="", max_length=200)
     browser_url: str = Field(default="https://gemini.google.com/app", max_length=500)
     browser_profile_dir: Path | None = None
+    # Show the Chrome window while generating; off runs it in the background.
+    browser_visible: bool = True
     max_attempts: int = Field(default=3, ge=1, le=10)
 
     @field_validator("model")

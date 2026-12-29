@@ -20,6 +20,12 @@ This project follows semantic versioning once public releases begin.
   missing frames, processes and checks them, redraws flagged or empty frames,
   then exports a sprite sheet, Godot files and a preview video. It never
   approves a clip. See `docs/recipes.md`.
+- **Green screen background mode**: clears every green pixel, including
+  enclosed gaps, with soft edges and green spill removed.
+- **Match character size scaling**: evens out the character's size across
+  frames before the shared fit, for art from image models.
+- **Show the browser window** setting: run browser generation in a visible
+  Chrome window (default) or in the background.
 - **Renamed to Komaya** (コマ屋, "the frame shop"): new manga-page mark
   (app icon, web favicon, sidebar wordmark), a palette drawn from an
   animator's desk (sumi ink surfaces, washi text, blue-pencil actions,

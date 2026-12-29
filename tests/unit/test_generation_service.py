@@ -161,3 +161,11 @@ def test_retries_stop_at_the_limit() -> None:
 def test_missing_reference_image_is_reported(tmp_path: Path) -> None:
     with pytest.raises(gs.GenerationError, match="not found"):
         gs.GenerationRequest("x", (tmp_path / "missing.png",))
+
+
+def test_browser_window_setting_reaches_the_generator(tmp_path) -> None:
+    from animation_factory.core.models import GenerationSettings
+
+    shown = gs.make_generator(GenerationSettings(), tmp_path)
+    hidden = gs.make_generator(GenerationSettings(browser_visible=False), tmp_path)
+    assert shown.visible is True and hidden.visible is False

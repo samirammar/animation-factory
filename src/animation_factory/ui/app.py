@@ -190,22 +190,32 @@ class FactoryApp:
         return build_planned_section(self._current_section())
 
     def _build_sidebar(self) -> ft.Control:
+        """Brand, project, and navigation drawn as the production pipeline.
+
+        Characters → Studio → Frame Editor → Quality Control → Sprite Sheets
+        → Godot Export is the order work actually flows, so those sections
+        are joined by a rail; Dashboard and Settings sit outside it.
+        """
         project = self.current_project
 
         brand = ft.Row(
             controls=[
                 ft.Container(
-                    content=ft.Icon(ft.Icons.ANIMATION, color="#FFFFFF", size=20),
-                    width=36,
-                    height=36,
-                    bgcolor=COLORS.accent,
-                    border_radius=10,
+                    content=ft.Icon(ft.Icons.ANIMATION, color="#FFFFFF", size=18),
+                    width=32,
+                    height=32,
+                    gradient=ft.LinearGradient(
+                        begin=ft.Alignment.TOP_LEFT,
+                        end=ft.Alignment.BOTTOM_RIGHT,
+                        colors=[COLORS.accent_hover, COLORS.accent],
+                    ),
+                    border_radius=9,
                     alignment=ft.Alignment.CENTER,
                 ),
                 ft.Text(
                     "Animation Factory",
                     size=15,
-                    weight=ft.FontWeight.BOLD,
+                    weight=ft.FontWeight.W_600,
                     color=COLORS.text,
                     max_lines=1,
                     overflow=ft.TextOverflow.ELLIPSIS,
@@ -217,206 +227,173 @@ class FactoryApp:
         )
 
         if project is not None:
-            project_card: ft.Container = ft.Container(
-                padding=12,
-                bgcolor=COLORS.surface,
-                border=ft.Border.all(1, COLORS.border),
-                border_radius=10,
-                on_click=partial(self.navigate, "dashboard"),
-                ink=True,
-                tooltip="Open the dashboard",
-                content=ft.Column(
-                    controls=[
-                        ft.Text(
-                            "OPEN PROJECT",
-                            size=10,
-                            weight=ft.FontWeight.W_600,
-                            color=COLORS.text_dim,
-                        ),
-                        ft.Text(
-                            project.name,
-                            size=13,
-                            weight=ft.FontWeight.W_600,
-                            color=COLORS.text,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                        ft.Text(
-                            f"{project.frame_width}×{project.frame_height} px · "
-                            f"{project.default_fps} FPS",
-                            size=11,
-                            color=COLORS.text_muted,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
+            project_lines: list[ft.Control] = [
+                ft.Text(
+                    project.name,
+                    size=15,
+                    weight=ft.FontWeight.W_600,
+                    color=COLORS.text,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
                 ),
-            )
+                ft.Text(
+                    f"{project.frame_width}×{project.frame_height} px, "
+                    f"{project.default_fps} fps",
+                    size=12,
+                    color=COLORS.text_muted,
+                    max_lines=1,
+                ),
+            ]
         else:
-            project_card = ft.Container(
-                padding=12,
-                bgcolor=COLORS.surface,
-                border=ft.Border.all(1, COLORS.border),
-                border_radius=10,
-                on_click=partial(self.navigate, "dashboard"),
-                ink=True,
-                tooltip="Open the dashboard",
-                content=ft.Row(
-                    controls=[
-                        ft.Icon(ft.Icons.FOLDER_OPEN_OUTLINED, size=18, color=COLORS.text_dim),
-                        ft.Column(
-                            controls=[
-                                ft.Text(
-                                    "NO PROJECT OPEN",
-                                    size=10,
-                                    weight=ft.FontWeight.W_600,
-                                    color=COLORS.text_dim,
-                                ),
-                                ft.Text(
-                                    "Go to Dashboard",
-                                    size=12,
-                                    color=COLORS.text_muted,
-                                    max_lines=1,
-                                    overflow=ft.TextOverflow.ELLIPSIS,
-                                ),
-                            ],
-                            spacing=1,
-                            tight=True,
-                            expand=True,
-                        ),
-                    ],
-                    spacing=8,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-            )
+            project_lines = [
+                ft.Text("No project open", size=14, weight=ft.FontWeight.W_600, color=COLORS.text),
+                ft.Text("Create or open one on the dashboard.", size=12, color=COLORS.text_muted),
+            ]
+        project_block = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            border_radius=10,
+            on_click=partial(self.navigate, "dashboard"),
+            ink=True,
+            tooltip=(
+                str(project.directory)
+                if project is not None and project.directory is not None
+                else "Open the dashboard"
+            ),
+            content=ft.Column(controls=project_lines, spacing=2, tight=True),
+        )
 
-        nav_items: list[ft.Control] = []
-        for section in NAV_SECTIONS:
+        pipeline_ids = [
+            "characters",
+            "animation_studio",
+            "frame_editor",
+            "quality_control",
+            "spritesheets",
+            "godot_export",
+        ]
+        sections = {section.id: section for section in NAV_SECTIONS}
+
+        def nav_item(section: NavSection, rail: str | None = None) -> ft.Control:
             selected = section.id == self.selected_section_id
-            nav_items.append(
-                ft.TextButton(
-                    content=ft.Row(
-                        controls=[
-                            ft.Icon(
-                                section.selected_icon if selected else section.icon,
-                                size=19,
-                                color=COLORS.accent if selected else COLORS.text_muted,
-                            ),
-                            ft.Text(
-                                section.label,
-                                size=13,
-                                weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_400,
-                                color=COLORS.text if selected else COLORS.text_muted,
-                                max_lines=1,
-                                overflow=ft.TextOverflow.ELLIPSIS,
-                            ),
-                        ],
-                        spacing=10,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    width=SIDEBAR_WIDTH - 28,
-                    height=40,
-                    on_click=partial(self.navigate, section.id),
-                    style=ft.ButtonStyle(
-                        bgcolor=COLORS.accent_soft if selected else None,
-                        alignment=ft.Alignment.CENTER_LEFT,
-                        shape=ft.RoundedRectangleBorder(radius=8),
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            label = ft.Text(
+                section.label,
+                size=13,
+                weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_400,
+                color=COLORS.text if selected else COLORS.text_muted,
+                max_lines=1,
+                overflow=ft.TextOverflow.ELLIPSIS,
+                expand=True,
+            )
+            if rail is None:
+                marker: ft.Control = ft.Icon(
+                    section.selected_icon if selected else section.icon,
+                    size=18,
+                    color=COLORS.accent if selected else COLORS.text_muted,
+                )
+            else:
+                line_color = COLORS.border_strong
+                top = ft.Container(
+                    width=2, height=15, bgcolor=None if rail == "first" else line_color
+                )
+                bottom = ft.Container(
+                    width=2, height=15, bgcolor=None if rail == "last" else line_color
+                )
+                dot = ft.Container(
+                    width=10,
+                    height=10,
+                    border_radius=5,
+                    bgcolor=COLORS.accent if selected else COLORS.sidebar,
+                    border=ft.Border.all(2, COLORS.accent if selected else COLORS.border_strong),
+                    shadow=(
+                        ft.BoxShadow(blur_radius=8, color="#804C8DFF")
+                        if selected
+                        else None
                     ),
                 )
-            )
-
-        footer = ft.Column(
-            controls=[
-                ft.Divider(height=1, thickness=1, color=COLORS.border),
-                ft.Row(
+                marker = ft.Column(
+                    controls=[top, dot, bottom],
+                    spacing=0,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+            return ft.Container(
+                height=40,
+                padding=ft.Padding.only(left=10, right=10),
+                border_radius=9,
+                bgcolor=COLORS.accent_soft if selected else None,
+                on_click=partial(self.navigate, section.id),
+                ink=True,
+                content=ft.Row(
                     controls=[
-                        ft.Text(version_label(), size=11, color=COLORS.text_dim),
-                        ft.Container(expand=True),
-                        ft.Text("Godot 4 pipeline", size=11, color=COLORS.text_dim),
+                        ft.Container(content=marker, width=18, alignment=ft.Alignment.CENTER),
+                        label,
                     ],
+                    spacing=12,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
+            )
+
+        pipeline: list[ft.Control] = []
+        for index, section_id in enumerate(pipeline_ids):
+            if section_id not in sections:
+                continue
+            rail = "first" if index == 0 else "last" if index == len(pipeline_ids) - 1 else "mid"
+            pipeline.append(nav_item(sections[section_id], rail))
+        extras_top = [nav_item(sections["dashboard"])] if "dashboard" in sections else []
+        extras_bottom = [nav_item(sections["settings"])] if "settings" in sections else []
+
+        footer = ft.Row(
+            controls=[
+                ft.Text(version_label(), size=11, color=COLORS.text_dim),
+                ft.Container(expand=True),
+                ft.Text("for Godot 4", size=11, color=COLORS.text_dim),
             ],
-            spacing=10,
-            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
         return ft.Container(
             expand=True,
             bgcolor=COLORS.sidebar,
             border=ft.Border.only(right=ft.BorderSide(1, COLORS.border)),
-            padding=ft.Padding.only(left=14, right=14, top=18, bottom=14),
+            padding=ft.Padding.only(left=12, right=12, top=18, bottom=14),
             content=ft.Column(
                 expand=True,
-                spacing=14,
+                spacing=6,
                 controls=[
-                    brand,
-                    project_card,
-                    ft.Text(
-                        "WORKSPACE",
-                        size=10,
-                        weight=ft.FontWeight.W_600,
-                        color=COLORS.text_dim,
+                    ft.Container(content=brand, padding=ft.Padding.only(left=6, bottom=10)),
+                    project_block,
+                    ft.Container(height=8),
+                    *extras_top,
+                    ft.Container(
+                        content=ft.Text("Pipeline", size=12, color=COLORS.text_dim),
+                        padding=ft.Padding.only(left=12, top=12, bottom=2),
                     ),
-                    ft.Column(controls=nav_items, spacing=4, tight=True),
+                    ft.Column(controls=pipeline, spacing=0, tight=True),
                     ft.Container(expand=True),
-                    footer,
+                    *extras_bottom,
+                    ft.Container(
+                        content=footer,
+                        padding=ft.Padding.only(left=10, right=6, top=8),
+                    ),
                 ],
             ),
         )
 
     def _build_topbar(self) -> ft.Control:
+        """Slim location bar: project / section, with Save on the right."""
         section = self._current_section()
         project = self.current_project
 
-        left = ft.Row(
-            controls=[
-                ft.Icon(
-                    section.selected_icon if section.available else section.icon,
-                    size=16,
-                    color=COLORS.text_muted,
-                ),
-                ft.Text(
-                    section.label,
-                    size=13,
-                    weight=ft.FontWeight.W_600,
-                    color=COLORS.text,
-                    max_lines=1,
-                ),
-            ],
-            spacing=8,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        crumbs: list[ft.Control] = []
+        if project is not None:
+            crumbs += [
+                ft.Text(_shorten(project.name, 30), size=13, color=COLORS.text_muted),
+                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, size=16, color=COLORS.text_dim),
+            ]
+        crumbs.append(
+            ft.Text(section.label, size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
         )
-
         right_controls: list[ft.Control] = []
         if project is not None:
-            right_controls.append(
-                ft.Container(
-                    padding=ft.Padding.symmetric(horizontal=12, vertical=6),
-                    bgcolor=COLORS.surface,
-                    border=ft.Border.all(1, COLORS.border),
-                    border_radius=99,
-                    tooltip=str(project.directory) if project.directory is not None else None,
-                    content=ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.FOLDER_OUTLINED, size=15, color=COLORS.success),
-                            ft.Text(
-                                _shorten(project.name, 30),
-                                size=12,
-                                color=COLORS.text,
-                                max_lines=1,
-                            ),
-                        ],
-                        spacing=6,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                )
-            )
             right_controls.append(
                 secondary_button(
                     "Save",
@@ -425,17 +402,18 @@ class FactoryApp:
                     tooltip="Save project.json",
                 )
             )
-        else:
-            right_controls.append(
-                badge("No project open", color=COLORS.text_muted, bgcolor=COLORS.surface_alt)
-            )
-
         return ft.Container(
-            padding=ft.Padding.symmetric(horizontal=28, vertical=10),
+            height=52,
+            padding=ft.Padding.symmetric(horizontal=28, vertical=8),
             border=ft.Border.only(bottom=ft.BorderSide(1, COLORS.border)),
             content=ft.Row(
                 controls=[
-                    left,
+                    ft.Row(
+                        controls=crumbs,
+                        spacing=4,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
                     ft.Container(expand=True),
                     ft.Row(
                         controls=right_controls,

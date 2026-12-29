@@ -24,6 +24,7 @@ from ...ui.components.primitives import (
     page_header,
     primary_button,
     secondary_button,
+    section,
     segmented_control,
     styled_dropdown,
     styled_text_field,
@@ -743,16 +744,6 @@ class AnimationStudioView:
             expand=True,
         )
 
-    @staticmethod
-    def _section(title: str, *controls: ft.Control, note: str | None = None) -> ft.Control:
-        items: list[ft.Control] = [
-            ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=COLORS.text)
-        ]
-        items.extend(controls)
-        if note:
-            items.append(ft.Text(note, size=11, color=COLORS.text_dim))
-        return ft.Column(controls=items, spacing=8, tight=True)
-
     def _build_inspector(self) -> ft.Control:
         assert self.animation is not None
         shortcuts = [
@@ -783,7 +774,7 @@ class AnimationStudioView:
             padding=18,
             content=ft.Column(
                 controls=[
-                    self._section(
+                    section(
                         "Frame rate",
                         ft.Row(
                             controls=[
@@ -796,16 +787,16 @@ class AnimationStudioView:
                         ft.Row(controls=list(self._fps_presets.values()), spacing=6, wrap=False),
                         ft.Container(content=self.fps_slider, margin=ft.Margin.only(left=-12, right=-12)),
                     ),
-                    self._section("Speed", ft.Row(controls=[self.speed_dropdown])),
+                    section("Speed", ft.Row(controls=[self.speed_dropdown])),
                     spacer,
-                    self._section(
+                    section(
                         "Stage",
                         ft.Row(controls=[self.zoom_dropdown]),
                         ft.Row(controls=[self.background_dropdown]),
                         self.bg_color_row,
                     ),
                     spacer,
-                    self._section(
+                    section(
                         "Guides",
                         ft.Row(
                             controls=[self.pixel_checkbox, self.grid_checkbox, self.ground_checkbox],
@@ -815,13 +806,13 @@ class AnimationStudioView:
                         ),
                     ),
                     spacer,
-                    self._section(
+                    section(
                         "Onion skin",
                         ft.Row(controls=[self.onion_dropdown]),
                         self.onion_legend,
                     ),
                     spacer,
-                    self._section(
+                    section(
                         "Keys",
                         *shortcut_rows,
                         note=(

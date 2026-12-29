@@ -58,6 +58,8 @@ BROWSER_NEEDS_PLAYWRIGHT = (
     "'uv sync', then restart the app."
 )
 REQUEST_TIMEOUT_S = 300.0
+# Gemini's website can take over 5 minutes per image when busy; it keeps drawing, so wait longer.
+BROWSER_TIMEOUT_S = 600.0
 
 
 class GenerationError(RuntimeError):
@@ -369,7 +371,7 @@ class BrowserGenerator:
     """Send one request through the Gemini website in a dedicated Chrome profile."""
 
     def __init__(
-        self, url: str, profile_dir: Path, *, visible: bool = True, timeout_s: float = 300.0
+        self, url: str, profile_dir: Path, *, visible: bool = True, timeout_s: float = BROWSER_TIMEOUT_S
     ) -> None:
         self.url = url
         self.visible = visible

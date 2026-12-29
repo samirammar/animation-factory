@@ -523,7 +523,16 @@ class FactoryApp:
         file_name: str,
         allowed_extensions: Sequence[str] | None = None,
         initial: str | None = None,
+        src_bytes: bytes | None = None,
+        on_error: Callable[[str], None] | None = None,
     ) -> str | None:
+        """Ask for a save location; returns the path, or ``None`` if cancelled.
+
+        ``src_bytes`` makes the picker write the file itself, which is the
+        only way to save in web/mobile mode (see :attr:`saves_need_bytes`).
+        Callers inside a modal dialog pass ``on_error`` to show failures
+        inline: a snackbar would stack under the dialog and go unseen.
+        """
         if initial:
             expanded = Path(initial).expanduser()
             initial_dir = str(expanded) if expanded.is_dir() else None
@@ -539,11 +548,29 @@ class FactoryApp:
                     ft.FilePickerFileType.CUSTOM if extensions else ft.FilePickerFileType.ANY
                 ),
                 allowed_extensions=extensions,
+                src_bytes=src_bytes,
             )
         except Exception as exc:  # native dialog boundary
             logger.exception("Save file picker failed")
-            self.show_snack(f"Could not open the save dialog: {exc}", kind="error")
+            message = f"Could not open the save dialog: {exc}"
+            if on_error is not None:
+                on_error(message)
+            else:
+                self.show_snack(message, kind="error")
             return None
+
+    @property
+    def saves_need_bytes(self) -> bool:
+        """True when files can only be saved by handing bytes to the picker.
+
+        Web and mobile clients cannot return a writable local path, so
+        exports must be encoded first and passed as ``src_bytes``.
+        """
+        page = self.page
+        try:
+            return bool(page.web) or page.platform.is_mobile()
+        except Exception:  # unknown client: assume a desktop path is available
+            return False
 
     async def pick_project_file(self) -> str | None:
         files = await self.pick_files(

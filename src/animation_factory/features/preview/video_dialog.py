@@ -376,6 +376,9 @@ class VideoExportDialog:
         default_name = video_export_service.suggest_video_filename(
             self.character.name, self.animation.name, options.format
         )
+        if self.app.saves_need_bytes:
+            await self._export_as_download(options, default_name)
+            return
         path = await self.app.pick_save_file(
             dialog_title="Export animation video",
             file_name=default_name,
@@ -385,6 +388,7 @@ class VideoExportDialog:
                 if self.project.directory is not None
                 else None
             ),
+            on_error=self._show_picker_error,
         )
         if self._closed or not path:
             return
@@ -422,6 +426,71 @@ class VideoExportDialog:
             return
         self._close()
         self.app.show_snack(f"Animation video exported to {saved}", kind="success")
+
+    def _show_picker_error(self, message: str) -> None:
+        if self._closed:
+            return
+        set_form_error(self.error_text, message)
+        self.app.page.update()
+
+    async def _export_as_download(
+        self, options: video_export_service.VideoExportOptions, file_name: str
+    ) -> None:
+        """Web/mobile path: encode first, then hand the bytes to the picker.
+
+        These clients cannot write to a local path, so the video is built in
+        memory and the browser saves it as a download.
+        """
+        self._progress_token += 1
+        token = self._progress_token
+        cancel_event = threading.Event()
+        self._cancel_event = cancel_event
+        self.progress_bar.value = 0
+        self.progress_label.value = "Preparing final frames… 0%"
+        self._set_busy(True)
+        self.app.page.update()
+        try:
+            result = await asyncio.to_thread(
+                video_export_service.build_video,
+                self.project,
+                self.character_id,
+                self.animation_id,
+                options=options,
+                progress=partial(self._progress_from_thread, token),
+                cancel_event=cancel_event,
+            )
+        except ProcessingCancelled:
+            self._finish(error=None, feedback="Video export cancelled; no file was written.")
+            return
+        except (ProjectError, ProcessingError, ValueError) as exc:
+            self._finish(error=str(exc))
+            return
+        except Exception as exc:  # unexpected boundary; keep UI alive
+            logger.exception("Video export failed unexpectedly")
+            self._finish(error=f"Unexpected video export error: {exc}")
+            return
+        if self._closed:
+            return
+        failed: list[str] = []
+        await self.app.pick_save_file(
+            dialog_title="Export animation video",
+            file_name=file_name,
+            allowed_extensions=[options.format],
+            src_bytes=result.data,
+            on_error=failed.append,
+        )
+        if self._closed:
+            return
+        if failed:
+            self._finish(error=failed[0])
+            return
+        self._close()
+        self.app.show_snack(
+            f"Animation video ready: {file_name} "
+            f"({result.width * result.scale}×{result.height * result.scale}, "
+            f"{result.frame_count} frames)",
+            kind="success",
+        )
 
     # --------------------------------------------------------------- progress
 

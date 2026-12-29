@@ -32,6 +32,10 @@ This project follows semantic versioning once public releases begin.
 - Changing FPS or speed while playing at a low rate waited for the old frame
   deadline (up to a second at 1 fps) before taking effect.
 - Late progress updates overwrote "Cancelling…" in the Export Video dialog.
+- Export Video failed silently when the save dialog could not open: the error
+  went to a snackbar hidden behind the modal. Picker errors now show inline.
+- Export Video now works in web/mobile clients (encodes first, then saves the
+  bytes as a download), where the picker cannot return a local path.
 
 ## [0.1.0] — 2026-12-28
 

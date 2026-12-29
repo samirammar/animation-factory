@@ -113,6 +113,25 @@ class SettingsView:
             expand=True,
         )
         self.model_picker_row = ft.Row(controls=[self.model_picker], visible=False)
+        self.video_model_field = styled_text_field(
+            label="Video model",
+            value=gen.video_model,
+            hint_text="For example, veo-3.1-fast-generate-preview",
+            helper="Clips are cut from a video made by this Veo model. Gemini provider only.",
+            expand=True,
+        )
+        self.load_video_models_button = secondary_button(
+            "Load video models",
+            icon=ft.Icons.REFRESH,
+            on_click=self._load_video_models,
+        )
+        self.video_model_picker = styled_dropdown(
+            label="Available video models",
+            options=[],
+            on_select=self._on_video_model_pick,
+            expand=True,
+        )
+        self.video_model_picker_row = ft.Row(controls=[self.video_model_picker], visible=False)
         self.models_status = ft.Text(size=12, color=COLORS.text_muted, visible=False)
         self.key_status = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         self.attempts_field = styled_text_field(
@@ -152,6 +171,12 @@ class SettingsView:
         names, found = generation_service.api_key_env(self._provider)
         self.load_models_button.disabled = found is None
         self.load_models_button.tooltip = None if found else "Set the API key first"
+        video_ok = found is not None and self._provider is ImageProvider.GEMINI
+        self.load_video_models_button.disabled = not video_ok
+        self.load_video_models_button.tooltip = (
+            None if video_ok else "Set the Gemini API key first" if self._provider is ImageProvider.GEMINI
+            else "Video models need the Gemini provider"
+        )
         if found:
             icon, color = ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success
             text = f"API key found in {found}."
@@ -234,6 +259,41 @@ class SettingsView:
             self._refresh_key_status()
         self.app.page.update()
 
+    def _on_video_model_pick(self, event: ft.Event[ft.Dropdown]) -> None:
+        if event.control.value:
+            self.video_model_field.value = event.control.value
+            self.video_model_field.error = None
+            self.app.page.update()
+
+    async def _load_video_models(self) -> None:
+        probe = GenerationSettings(route=GenerationRoute.API, provider=self._provider)
+        self.load_video_models_button.disabled = True
+        self.models_status.value = "Asking Gemini for its video models…"
+        self.models_status.color = COLORS.text_muted
+        self.models_status.visible = True
+        self.app.page.update()
+        try:
+            models = await asyncio.to_thread(generation_service.list_video_models, probe)
+        except generation_service.GenerationError as exc:
+            self.models_status.value = str(exc)
+            self.models_status.color = COLORS.error
+            self.video_model_picker_row.visible = False
+        else:
+            self.video_model_picker.options = [ft.DropdownOption(key=m, text=m) for m in models]
+            self.video_model_picker.value = (
+                self.video_model_field.value if self.video_model_field.value in models else None
+            )
+            self.video_model_picker_row.visible = bool(models)
+            self.models_status.value = (
+                f"{len(models)} video {'model' if len(models) == 1 else 'models'} available."
+                if models
+                else "Gemini listed no Veo models for this key. Veo needs billing on the key's project."
+            )
+            self.models_status.color = COLORS.text_muted
+        finally:
+            self._refresh_key_status()
+        self.app.page.update()
+
     async def _sign_in(self) -> None:
         settings = self.app.settings_store.settings.generation
         url = (self.browser_url_field.value or "").strip() or settings.browser_url
@@ -278,15 +338,21 @@ class SettingsView:
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
             self.model_picker_row,
+            ft.Row(
+                controls=[self.video_model_field, self.load_video_models_button],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+            self.video_model_picker_row,
             self.models_status,
             self.key_status,
         ]
         return section(
-            "Image generation",
+            "Image and video generation",
             self._setting_row(
-                "Generate key poses with",
-                "Browser uses the Gemini website in Chrome. API calls an image model "
-                "you choose and is billed by the provider.",
+                "Make characters and clips with",
+                "Browser uses the Gemini website in Chrome; its videos need a Google AI plan on "
+                "the signed-in account. API calls the models you choose and is billed by the provider.",
                 self.route_control,
             ),
             self.browser_group,
@@ -538,7 +604,7 @@ class SettingsView:
 
 
     def _validated_generation(self, problems: list[str]) -> GenerationSettings | None:
-        for field in (self.model_field, self.attempts_field, self.browser_url_field):
+        for field in (self.model_field, self.video_model_field, self.attempts_field, self.browser_url_field):
             field.error = None
         try:
             attempts = int((self.attempts_field.value or "").strip())
@@ -561,6 +627,7 @@ class SettingsView:
                     "route": self._route,
                     "provider": self._provider,
                     "model": model,
+                    "video_model": (self.video_model_field.value or "").strip(),
                     "browser_url": (self.browser_url_field.value or "").strip()
                     or current.browser_url,
                     "browser_visible": bool(self.browser_visible_switch.value),
@@ -569,7 +636,12 @@ class SettingsView:
             )
         except ValidationError as exc:
             message = exc.errors()[0].get("msg", "Invalid value").removeprefix("Value error, ")
-            target = self.browser_url_field if "browser_url" in str(exc) else self.model_field
+            text = str(exc)
+            target = (
+                self.browser_url_field if "browser_url" in text
+                else self.video_model_field if "video_model" in text
+                else self.model_field
+            )
             target.error = message[:1].upper() + message[1:] + "."
             problems.append(message)
             return None

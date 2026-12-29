@@ -53,3 +53,7 @@ class ExportError(ProcessingError):
 
 class VideoExportError(ProcessingError):
     """An animation video could not be encoded."""
+
+
+class VideoFramesError(ProcessingError):
+    """Raised when frames cannot be read or cut from a video."""

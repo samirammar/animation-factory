@@ -229,6 +229,19 @@ class NormalizationConfig(BaseModel):
     height: int = Field(default=DEFAULT_FRAME_HEIGHT, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
     scale_mode: ScaleMode = ScaleMode.FIT
     allow_upscale: bool = False
+    # Empty pixels kept above the tallest frame when scaling (0 = none).
+    top_margin: int = Field(default=0, ge=0, le=512)
+
+    @model_validator(mode="after")
+    def _margin_fits(self) -> "NormalizationConfig":
+        if self.top_margin >= self.height:
+            raise ValueError("top_margin must be smaller than the frame height")
+        return self
+
+
+def default_top_margin(height: int) -> int:
+    """Headroom for new clips: 4% of the frame height, at least 2 px."""
+    return min(height - 1, max(2, round(height * 0.04)))
 
 
 class FrameOffset(BaseModel):

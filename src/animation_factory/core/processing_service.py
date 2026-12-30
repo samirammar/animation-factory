@@ -373,6 +373,7 @@ def _compute_normalization_stage(
         height=normalization.height,
         scale_mode=normalization.scale_mode.value,
         allow_upscale=normalization.allow_upscale,
+        top_margin=normalization.top_margin,
     )
     _check_cancel(cancel_event)
     images = match_character_size(images, spec)
@@ -1081,6 +1082,7 @@ def preview_pipeline(
         height=normalization.height,
         scale_mode=normalization.scale_mode.value,
         allow_upscale=normalization.allow_upscale,
+        top_margin=normalization.top_margin,
     )
     _check_cancel(cancel_event)
     background_images = match_character_size(background_images, spec)

@@ -19,6 +19,7 @@ from ..processing.image_loader import inspect_image
 from ..utils.files import atomic_write_json, read_json, unique_path
 from .constants import SOURCES_DIR, WORKING_DIR
 from .models import (
+    default_top_margin,
     AlignmentConfig,
     Animation,
     BackgroundRemovalConfig,
@@ -74,6 +75,7 @@ def default_processing_config(project: Project, character: Character) -> Process
         normalization=NormalizationConfig(
             width=character.frame_width or project.frame_width,
             height=character.frame_height or project.frame_height,
+            top_margin=default_top_margin(character.frame_height or project.frame_height),
         ),
         alignment=AlignmentConfig(pivot=character.pivot.model_copy(deep=True)),
     )

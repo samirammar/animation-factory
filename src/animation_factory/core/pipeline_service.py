@@ -62,6 +62,7 @@ from .generation_service import (
 )
 from .godot_export_service import ExportTarget, export_godot
 from .models import (
+    default_top_margin,
     AlignmentConfig,
     BackgroundRemovalConfig,
     BackgroundRemovalMode,
@@ -391,6 +392,7 @@ def _ensure_targets(project: Project, recipe: ClipRecipe) -> tuple[str, str]:
             width=recipe.frame_width or project.frame_width,
             height=recipe.frame_height or project.frame_height,
             scale_mode=recipe.scale_mode,
+            top_margin=default_top_margin(recipe.frame_height or project.frame_height),
         ),
         alignment=AlignmentConfig(pivot=PivotConfig(mode=recipe.pivot)),
     )

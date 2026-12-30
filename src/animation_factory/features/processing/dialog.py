@@ -294,7 +294,8 @@ class ProcessingDialog:
             ]
         )
 
-        # Normalization controls.
+        # Normalization controls. The top margin has no field; keep its value.
+        self._top_margin = normalization.top_margin
         self.width_field = styled_text_field(
             label="Canvas width",
             value=str(normalization.width),
@@ -735,6 +736,7 @@ class ProcessingDialog:
         self.bg_tolerance_field.value = str(config.background.tolerance)
         self.bg_tolerance_field.error = None
 
+        self._top_margin = config.normalization.top_margin
         self.width_field.value = str(config.normalization.width)
         self.height_field.value = str(config.normalization.height)
         self.scale_dropdown.value = config.normalization.scale_mode.value
@@ -959,6 +961,7 @@ class ProcessingDialog:
                     height=height,
                     scale_mode=scale_mode,
                     allow_upscale=bool(self.upscale_checkbox.value),
+                    top_margin=min(self._top_margin, max(0, height - 1)),
                 ),
                 alignment=AlignmentConfig(
                     pivot=PivotConfig(mode=pivot_mode, x=pivot_x, y=pivot_y),

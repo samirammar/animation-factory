@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from animation_factory.core import pipeline_service
 from animation_factory.core.generation_service import GenerationError
+from animation_factory.core.models import default_top_margin
 from animation_factory.core.project_manager import ProjectValidationError
 
 GREEN = (0, 255, 0, 255)
@@ -265,6 +266,9 @@ def test_a_video_clip_is_cut_from_one_clean_stride(manager, tmp_path: Path) -> N
     assert info["background"]["mode"] == "screen"
     animation = project.characters[0].animations[0]
     assert (animation.name, animation.fps, len(animation.frames)) == ("Run", 12, 5)
+    # Headroom above the tallest frame, so no frame touches the top edge.
+    margin = animation.processing.normalization.top_margin
+    assert margin == default_top_margin(animation.processing.normalization.height) and margin >= 2
     assert result.sheet_png is not None and result.sheet_png.is_file()
     assert "cut from a video (made this run)" in result.summary()
 

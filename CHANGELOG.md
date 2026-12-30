@@ -7,6 +7,10 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Headroom above the character**: clips from New clip and `komaya build`,
+  and new animations, keep a top margin (4% of the frame height, at least
+  2 px) so a jump or raised arm no longer touches the top edge. Existing
+  animations are unchanged (`normalization.top_margin`, default 0).
 - **Choose the video model** (Settings, Make clip videos with): the Gemini
   website, the Veo API, any fal.ai image-to-video model (such as Kling 4.5
   Preview, with `FAL_KEY`), or a tool on any MCP server, local or remote
@@ -95,6 +99,8 @@ This project follows semantic versioning once public releases begin.
 
 ### Fixed
 
+- `komaya build` now rebuilds recipes saved by the New clip screen, whose
+  paths start from the project folder.
 - The Quality Control verdict panel drew square, clipped corners (Flutter
   cannot round borders whose sides differ).
 - Character and animation dialog fields only filled half the dialog width.

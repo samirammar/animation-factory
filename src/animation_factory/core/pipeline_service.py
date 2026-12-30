@@ -49,7 +49,7 @@ from . import (
     sprite_service,
     video_export_service,
 )
-from .constants import EXPORTS_DIR, WORKING_DIR
+from .constants import EXPORTS_DIR, PROJECT_FILE_NAME, WORKING_DIR
 from .generation_service import (
     VIDEO_DURATIONS,
     GenerationError,
@@ -224,9 +224,8 @@ def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
             f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()[:5]
         )
         raise ProjectValidationError(f"Recipe {recipe_path.name} is invalid: {problems}") from exc
-    base = recipe_path.parent
     video_files = [recipe.video.file, recipe.video.start_image] if recipe.video else []
-    missing = [
+    refs = [
         ref
         for ref in [
             *recipe.references,
@@ -234,8 +233,17 @@ def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
             *(f.image for f in recipe.frames if f.image),
             *video_files,
         ]
-        if ref and not (base / ref).is_file()
+        if ref
     ]
+    # Paths start from the recipe's folder. Recipes the New clip screen saves
+    # in a project's recipes/ folder use paths from the project folder.
+    bases = [recipe_path.parent]
+    bases += [p for p in recipe_path.parents if (p / PROJECT_FILE_NAME).is_file()][:1]
+    base = recipe_path.parent
+    missing = [ref for ref in refs if not (base / ref).is_file()]
+    for candidate in bases[1:]:
+        if missing and all((candidate / ref).is_file() for ref in refs):
+            base, missing = candidate, []
     if missing:
         raise ProjectValidationError(
             f"Recipe {recipe_path.name} points at missing files: {', '.join(missing[:5])}"

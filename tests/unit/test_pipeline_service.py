@@ -11,7 +11,7 @@ import pytest
 from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
-from animation_factory.core import pipeline_service
+from animation_factory.core import pipeline_service, recipe_service
 from animation_factory.core.generation_service import GenerationError
 from animation_factory.core.models import default_top_margin
 from animation_factory.core.project_manager import ProjectValidationError
@@ -234,6 +234,26 @@ def _video_recipe(tmp_path: Path, **video) -> pipeline_service.ClipRecipe:
         references=["sheet.png"],
         video=pipeline_service.VideoRecipe(motion="running at full speed", frame_count=5, **video),
     )
+
+
+def test_recipes_saved_in_a_project_rebuild_from_the_command_line(manager, tmp_path: Path) -> None:
+    # The New clip screen saves recipes in <project>/recipes/ with paths from
+    # the project folder; komaya build must still find the files.
+    project = _project(manager, tmp_path)
+    ref = project.directory / "sources" / "tock.png"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (16, 32), (200, 150, 60, 255)).save(ref)
+    recipe = pipeline_service.ClipRecipe(
+        character="Tock", animation="Run", references=["sources/tock.png"],
+        video=pipeline_service.VideoRecipe(motion="running"),
+    )
+    path = recipe_service.save_recipe(project, recipe)
+    loaded, base = pipeline_service.load_recipe(path)
+    assert base == project.directory.resolve() and loaded.references == ["sources/tock.png"]
+    # Paths next to the recipe file still win when they exist there.
+    (path.parent / "sources").mkdir()
+    Image.new("RGBA", (16, 32)).save(path.parent / "sources" / "tock.png")
+    assert pipeline_service.load_recipe(path)[1] == path.parent
 
 
 def test_a_video_clip_is_cut_from_one_clean_stride(manager, tmp_path: Path) -> None:

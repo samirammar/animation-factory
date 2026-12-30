@@ -11,11 +11,14 @@ Two routes, picked in Settings (``AppSettings.generation``):
   Model names change often, so none is hard-coded: ``list_models`` asks the
   provider for its current image models.
 
-Clips can also be cut from a generated **video** (``VideoGenerator``): the
-browser route asks the Gemini website for a video (Veo, needs a Google AI
-plan on that account), the API route calls Google's Veo models
-(``predictLongRunning``). OpenAI retired its video API, so it has no video
-route.
+Clips are cut from a generated **video** (``VideoGenerator``). Where the
+video comes from is chosen separately (``GenerationSettings.video_source``),
+and the model is always the user's choice:
+
+* the Gemini website (needs a Google AI plan on that account),
+* Google's Veo models through the Gemini API (``predictLongRunning``),
+* any fal.ai image-to-video model, such as Kling 4.5 (``FAL_KEY``),
+* a tool on any MCP server, local (a command) or remote (an address).
 
 API keys are read from environment variables only and are never stored in
 settings or logged.
@@ -34,6 +37,7 @@ import shutil
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -43,7 +47,9 @@ from typing import Protocol
 
 from PIL import Image
 
-from .models import GenerationRoute, GenerationSettings, ImageProvider
+from .mcp_client import TOKEN_ENV as MCP_TOKEN_ENV
+from .mcp_client import McpClient, McpError, McpTool, is_http
+from .models import GenerationRoute, GenerationSettings, ImageProvider, VideoSource
 
 logger = logging.getLogger(__name__)
 
@@ -525,8 +531,8 @@ def browser_profile_dir(settings: GenerationSettings, data_dir: Path) -> Path:
 _VIDEO_PLAN_WORDS = ("upgrade", "google ai plan", "ai pro", "ai ultra", "subscription", "ترقية", "اشتراك")
 VIDEO_NEEDS_PLAN = (
     "Gemini's website makes videos only for accounts on a Google AI plan. Upgrade the "
-    "Google account signed in to Komaya's browser, or switch Settings to the API route "
-    "with a Veo video model."
+    "Google account signed in to Komaya's browser, or choose another video maker in "
+    "Settings: the Veo API, a fal.ai model or an MCP server."
 )
 _FETCH_AS_BASE64_JS = (
     "async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);"
@@ -759,6 +765,394 @@ def find_chrome() -> str | None:
     return None
 
 
+# ------------------------------------------------------------ fal.ai / MCP
+
+FAL_QUEUE_URL = "https://queue.fal.run"
+FAL_KEY_ENV = ("FAL_KEY",)
+# Samir's pick; any fal.ai image-to-video endpoint id works.
+FAL_EXAMPLE_MODEL = "kling/v4.5-preview/image-to-video"
+VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
+_PLACEHOLDERS = ("{image}", "{prompt}", "{duration}")
+
+
+class GenerationSetupError(GenerationError):
+    """Settings are missing or wrong; trying again will not help."""
+
+
+def _data_uri(path: Path) -> str:
+    return f"data:{_mime(path)};base64,{base64.b64encode(Path(path).read_bytes()).decode('ascii')}"
+
+
+def parse_video_options(text: str) -> dict:
+    """The user's extra model inputs (a JSON object) or an empty dict."""
+    if not text.strip():
+        return {}
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise GenerationSetupError(f"Video options must be JSON: {exc.msg}.") from exc
+    if not isinstance(value, dict):
+        raise GenerationSetupError("Video options must be a JSON object.")
+    return value
+
+
+def _fill(options: dict, values: Mapping[str, object]) -> tuple[dict, set[str]]:
+    """Put the image, prompt and length into ``{image}``-style placeholders."""
+    used: set[str] = set()
+    filled: dict = {}
+    for key, value in options.items():
+        if isinstance(value, str) and value in _PLACEHOLDERS:
+            name = value[1:-1]
+            used.add(name)
+            filled[key] = values[name]
+        else:
+            filled[key] = value
+    return filled, used
+
+
+def _video_urls(value: object) -> list[str]:
+    """Every http(s) address in a JSON value, video files first."""
+    found: list[str] = []
+
+    def walk(item: object) -> None:
+        if isinstance(item, dict):
+            for child in item.values():
+                walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+        elif isinstance(item, str):
+            for word in item.replace('"', " ").replace("'", " ").replace("(", " ").replace(")", " ").split():
+                if word.startswith(("https://", "http://")):
+                    found.append(word.rstrip(".,;]>"))
+
+    walk(value)
+    images = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+    seen = [u for u in dict.fromkeys(found) if not u.split("?")[0].lower().endswith(images)]
+    return sorted(seen, key=lambda url: not url.split("?")[0].lower().endswith(VIDEO_EXTENSIONS))
+
+
+def _fal_message(status: int, payload: bytes) -> str:
+    try:
+        data = json.loads(payload.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(detail, list):  # input validation: [{loc, msg}]
+        parts = []
+        for item in detail:
+            if isinstance(item, dict):
+                where = ".".join(str(p) for p in item.get("loc") or [] if p != "body")
+                parts.append(f"{where}: {item.get('msg')}" if where else str(item.get("msg")))
+        return "; ".join(parts)
+    return str(detail or (data.get("error") if isinstance(data, dict) else "") or "")
+
+
+class FalVideoGenerator:
+    """Any fal.ai image-to-video model through fal's queue: submit, poll, download.
+
+    The model is the user's choice (an endpoint id such as
+    ``kling/v4.5-preview/image-to-video``). Komaya sends the prompt, the start
+    image as a data URI and the length; ``options`` adds or overrides inputs,
+    and a value of ``"{image}"``, ``"{prompt}"`` or ``"{duration}"`` puts that
+    value under a field name the model uses.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        *,
+        options: Mapping[str, object] | None = None,
+        http: HttpClient | None = None,
+        base_url: str = FAL_QUEUE_URL,
+        poll_s: float = 5.0,
+        timeout_s: float = VIDEO_TIMEOUT_S,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        model = model.strip().strip("/")
+        if not model:
+            raise GenerationSetupError(
+                f"Enter a fal.ai model in Settings, such as {FAL_EXAMPLE_MODEL}."
+            )
+        self.model = model
+        self._key = api_key
+        self._options = dict(options or {})
+        self._http = http or UrllibClient()
+        self._base = base_url.rstrip("/")
+        self._poll_s = poll_s
+        self._timeout_s = timeout_s
+        self._sleep = sleep
+        self._clock = clock
+
+    def _auth(self, url: str | None = None) -> dict[str, str]:
+        # The key only ever goes to fal's own servers.
+        host = urllib.parse.urlsplit(url or self._base).hostname or ""
+        own = urllib.parse.urlsplit(self._base).hostname or ""
+        if host == own or host.endswith((".fal.run", ".fal.ai")) or host in ("fal.run", "fal.ai"):
+            return {"Authorization": f"Key {self._key}"}
+        return {}
+
+    def image_field(self) -> str:
+        # Kling 4.5 names its first frame start_image_url; most fal models use image_url.
+        return "start_image_url" if "kling/v4.5" in self.model else "image_url"
+
+    def build_input(self, request: VideoRequest) -> dict:
+        values = {
+            "image": _data_uri(request.image) if request.image is not None else None,
+            "prompt": request.prompt,
+            "duration": request.duration_s,
+        }
+        filled, used = _fill(self._options, values)
+        body: dict = {}
+        if "prompt" not in used:
+            body["prompt"] = request.prompt
+        if "duration" not in used:
+            body["duration"] = request.duration_s
+        if "image" not in used and request.image is not None:
+            body[self.image_field()] = values["image"]
+        body.update(filled)
+        return body
+
+    def _check(self, status: int, payload: bytes, what: str) -> dict:
+        if status >= 400:
+            message = _fal_message(status, payload)
+            hint = {
+                401: " Check FAL_KEY.",
+                403: " The key may not use this model, or the account needs credit.",
+                404: " Check the model id on fal.ai.",
+                422: " The model wants other inputs; set them in Settings, Video options.",
+            }.get(status, "")
+            error = GenerationSetupError if status in (401, 403, 404, 422) else GenerationError
+            raise error(f"fal.ai {what} failed (HTTP {status}). {message}{hint}".strip())
+        try:
+            data = json.loads(payload.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GenerationError("fal.ai returned an unexpected response.") from exc
+        if not isinstance(data, dict):
+            raise GenerationError("fal.ai returned an unexpected response.")
+        return data
+
+    def generate_video(self, request: VideoRequest) -> bytes:
+        headers = {**self._auth(), "Content-Type": "application/json"}
+        status, payload = self._http.request(
+            "POST",
+            f"{self._base}/{self.model}",
+            headers=headers,
+            body=json.dumps(self.build_input(request)).encode("utf-8"),
+        )
+        job = self._check(status, payload, "request")
+        status_url, response_url = job.get("status_url"), job.get("response_url")
+        if not status_url or not response_url:
+            raise GenerationError("fal.ai did not start a video job.")
+        deadline = self._clock() + self._timeout_s
+        state = job
+        while state.get("status") != "COMPLETED":
+            if self._clock() > deadline:
+                raise GenerationError("fal.ai did not finish the video in time.")
+            self._sleep(self._poll_s)
+            status, payload = self._http.request("GET", status_url, headers=self._auth(status_url))
+            state = self._check(status, payload, "status check")
+        if state.get("error"):
+            raise GenerationError(f"fal.ai could not make the video: {str(state['error'])[:300]}")
+        status, payload = self._http.request("GET", response_url, headers=self._auth(response_url))
+        result = self._check(status, payload, "result")
+        video = result.get("video")
+        url = video.get("url") if isinstance(video, dict) else None
+        if not url:
+            urls = _video_urls(result)
+            url = urls[0] if urls else None
+        if not url:
+            raise GenerationError("fal.ai returned no video.")
+        status, data = self._http.request("GET", url, headers={})  # public file; no key to other hosts
+        if status >= 400:
+            raise GenerationError(f"Could not download the video from fal.ai (HTTP {status}).")
+        return check_video(data)
+
+
+_IMAGE_WORDS = ("image", "frame", "img", "picture", "photo")
+_NOT_START_WORDS = ("end", "last", "tail", "negative", "mask", "final")
+_PROMPT_NAMES = ("prompt", "text", "motion", "description", "instruction", "input", "query")
+_DURATION_WORDS = ("duration", "seconds", "length")
+
+
+def _pick(names: Sequence[str], test: Callable[[str], bool], prefer: Sequence[str] = ()) -> str | None:
+    matches = [n for n in names if test(n.lower())]
+    for word in prefer:
+        for name in matches:
+            if word in name.lower():
+                return name
+    return matches[0] if matches else None
+
+
+def mcp_arguments(tool: McpTool, request: VideoRequest, options: Mapping[str, object], image_value: str | None) -> dict:
+    """Map the prompt, start image and length onto the tool's own argument names."""
+    values = {"image": image_value, "prompt": request.prompt, "duration": request.duration_s}
+    filled, used = _fill(dict(options), values)
+    props = tool.properties
+    names = [n for n in props if n not in filled]
+    args: dict = {}
+    if "image" not in used and request.image is not None:
+        field_name = _pick(
+            names,
+            lambda n: any(w in n for w in _IMAGE_WORDS) and not any(w in n for w in _NOT_START_WORDS),
+            prefer=("start", "first", "input", "image"),
+        )
+        if field_name is None:
+            raise GenerationSetupError(
+                f"Komaya could not tell which input of the tool {tool.name} takes the start image. "
+                'In Settings, Video options, name it, such as {"image_url": "{image}"}.'
+            )
+        args[field_name] = image_value
+        names.remove(field_name)
+    if "prompt" not in used:
+        field_name = next((n for p in _PROMPT_NAMES for n in names if n.lower() == p), None)
+        if field_name is None:
+            field_name = _pick(names, lambda n: "prompt" in n and "negative" not in n)
+        if field_name is None:
+            strings = [n for n in tool.required if n in names and props[n].get("type", "string") == "string"]
+            field_name = strings[0] if strings else None
+        if field_name is None:
+            raise GenerationSetupError(
+                f"Komaya could not tell which input of the tool {tool.name} takes the prompt. "
+                'In Settings, Video options, name it, such as {"prompt": "{prompt}"}.'
+            )
+        args[field_name] = request.prompt
+        names.remove(field_name)
+    if "duration" not in used:
+        field_name = _pick(names, lambda n: any(w in n for w in _DURATION_WORDS))
+        if field_name is not None:
+            kind = props[field_name].get("type")
+            args[field_name] = (
+                str(request.duration_s) if kind == "string" else float(request.duration_s) if kind == "number" else request.duration_s
+            )
+    args.update(filled)
+    return args
+
+
+def _is_gradio(server: str) -> bool:
+    return "/gradio_api/mcp" in server
+
+
+class McpVideoGenerator:
+    """Make the video with a tool on an MCP server the user chose.
+
+    The start image goes as a data URI (as a file path for a ``*path*``
+    input on a local server). Gradio apps (Hugging Face Spaces) only take
+    image addresses, so for them the image is uploaded to the app first.
+    The video can come back as an embedded file, a link or a local path.
+    """
+
+    def __init__(
+        self,
+        server: str,
+        tool: str,
+        *,
+        options: Mapping[str, object] | None = None,
+        env: Mapping[str, str] | None = None,
+        http: HttpClient | None = None,
+        connect: Callable[..., McpClient] | None = None,
+        timeout_s: float = VIDEO_TIMEOUT_S,
+    ) -> None:
+        if not server.strip():
+            raise GenerationSetupError("Enter the MCP server command or address in Settings.")
+        if not tool.strip():
+            raise GenerationSetupError("Choose the MCP tool that makes videos in Settings (Load tools lists them).")
+        self.server = server.strip()
+        self.tool = tool.strip()
+        self._options = dict(options or {})
+        self._env = os.environ if env is None else env
+        self._http = http or UrllibClient()
+        self._connect = connect or McpClient.connect
+        self._timeout_s = timeout_s
+
+    def _token_headers(self) -> dict[str, str]:
+        token = self._env.get(MCP_TOKEN_ENV, "").strip()
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    def _gradio_base(self) -> str:
+        return self.server.split("/gradio_api/mcp")[0].rstrip("/")
+
+    def _upload_to_gradio(self, path: Path) -> str:
+        body, kind = _multipart([], [("files", Path(path))])
+        base = self._gradio_base()
+        status, payload = self._http.request(
+            "POST", f"{base}/gradio_api/upload", headers={**self._token_headers(), "Content-Type": kind}, body=body
+        )
+        try:
+            paths = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            paths = None
+        if status >= 400 or not isinstance(paths, list) or not paths:
+            raise GenerationError(f"Could not upload the start image to the Gradio app (HTTP {status}).")
+        return f"{base}/gradio_api/file={paths[0]}"
+
+    def _image_value(self, tool: McpTool, request: VideoRequest) -> str | None:
+        if request.image is None:
+            return None
+        if _is_gradio(self.server):
+            return self._upload_to_gradio(request.image)
+        wants_path = any("path" in n.lower() for n in tool.properties) and not is_http(self.server)
+        return str(Path(request.image).resolve()) if wants_path else _data_uri(request.image)
+
+    def generate_video(self, request: VideoRequest) -> bytes:
+        try:
+            with self._connect(self.server, env=self._env) as client:
+                tools = {t.name: t for t in client.list_tools()}
+                tool = tools.get(self.tool)
+                if tool is None:
+                    listed = ", ".join(sorted(tools)) or "none"
+                    raise GenerationSetupError(f"The MCP server has no tool named {self.tool}. Its tools: {listed}.")
+                args = mcp_arguments(tool, request, self._options, self._image_value(tool, request))
+                result = client.call_tool(self.tool, args, timeout=self._timeout_s)
+        except McpError as exc:
+            raise GenerationError(str(exc)) from exc
+        return self._video_from(result)
+
+    def _download(self, url: str) -> bytes:
+        same_host = is_http(self.server) and url.split("/")[2] == self.server.split("/")[2]
+        status, data = self._http.request("GET", url, headers=self._token_headers() if same_host else {})
+        if status >= 400:
+            raise GenerationError(f"Could not download the video (HTTP {status}).")
+        return check_video(data)
+
+    def _video_from(self, result: Mapping) -> bytes:
+        content = [c for c in result.get("content") or [] if isinstance(c, dict)]
+        for item in content:
+            resource = item.get("resource") if isinstance(item.get("resource"), dict) else item
+            blob = resource.get("blob") or resource.get("data")
+            if blob and str(resource.get("mimeType", "video/")).startswith("video/"):
+                try:
+                    return check_video(base64.b64decode(blob))
+                except (ValueError, GenerationError):
+                    continue
+        texts = [c.get("text", "") for c in content if c.get("type") == "text"]
+        for text in texts:
+            for word in text.split():
+                if word.startswith("data:video/") and "," in word:
+                    return check_video(base64.b64decode(word.split(",", 1)[1]))
+        links = [str((c.get("resource") or {}).get("uri") or c.get("uri") or "") for c in content]
+        urls = _video_urls([links, texts, result.get("structuredContent")])
+        if urls:
+            return self._download(urls[0])
+        if not is_http(self.server):  # a local server may answer with a file path
+            for text in [*texts, *links]:
+                candidate = Path(text.strip().removeprefix("file://"))
+                if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
+                    return check_video(candidate.read_bytes())
+        sample = " ".join(texts)[:200]
+        raise GenerationError(f"The tool {self.tool} returned no video.{' It said: ' + sample if sample else ''}")
+
+
+def list_mcp_tools(server: str, *, env: Mapping[str, str] | None = None) -> list[McpTool]:
+    try:
+        with McpClient.connect(server, env=env) as client:
+            return client.list_tools()
+    except McpError as exc:
+        raise GenerationError(str(exc)) from exc
+
+
 # ---------------------------------------------------------------- factory
 
 
@@ -804,9 +1198,17 @@ def list_models(
 
 
 VIDEO_NEEDS_GEMINI = (
-    "OpenAI has retired its video API. Choose Gemini as the provider in Settings "
-    "to make videos with a Veo model, or use the browser route."
+    "The Veo API needs a Gemini key. Choose Gemini as the provider in Settings, "
+    "or make videos with fal.ai or an MCP server."
 )
+
+
+def _key_from(names: Sequence[str], env: Mapping[str, str] | None, what: str) -> str:
+    environ = os.environ if env is None else env
+    for name in names:
+        if environ.get(name, "").strip():
+            return environ[name].strip()
+    raise GenerationSetupError(f"No API key found for {what}. Set {' or '.join(names)} in the environment, then restart the app.")
 
 
 def make_video_generator(
@@ -816,15 +1218,21 @@ def make_video_generator(
     env: Mapping[str, str] | None = None,
     http: HttpClient | None = None,
 ) -> VideoGenerator:
-    """The video maker for the route chosen in Settings."""
-    if settings.route is GenerationRoute.BROWSER:
+    """The video maker chosen in Settings (Make videos with)."""
+    source = settings.video_source
+    if source is VideoSource.GEMINI_WEBSITE:
         return BrowserVideoGenerator(
             settings.browser_url,
             browser_profile_dir(settings, data_dir),
             visible=settings.browser_visible,
         )
+    options = parse_video_options(settings.video_options)
+    if source is VideoSource.FAL:
+        return FalVideoGenerator(settings.video_model, _key_from(FAL_KEY_ENV, env, "fal.ai"), options=options, http=http)
+    if source is VideoSource.MCP:
+        return McpVideoGenerator(settings.mcp_server, settings.mcp_tool, options=options, env=env, http=http)
     if settings.provider is not ImageProvider.GEMINI:
-        raise GenerationError(VIDEO_NEEDS_GEMINI)
+        raise GenerationSetupError(VIDEO_NEEDS_GEMINI)
     return GeminiVeoGenerator(settings.video_model, _api_key(settings.provider, env), http=http)
 
 
@@ -836,7 +1244,7 @@ def list_video_models(
 ) -> list[str]:
     """Veo models the Gemini API offers right now (needs the API key; free)."""
     if settings.provider is not ImageProvider.GEMINI:
-        raise GenerationError(VIDEO_NEEDS_GEMINI)
+        raise GenerationSetupError(VIDEO_NEEDS_GEMINI)
     return GeminiVeoGenerator("probe", _api_key(settings.provider, env), http=http).list_models()
 
 
@@ -851,7 +1259,9 @@ def generate_video_with_retries(
         except GenerationError as exc:
             last = exc
             logger.warning("Video attempt %d/%d failed: %s", attempt, attempts, exc)
-            if str(exc).startswith((VIDEO_NEEDS_PLAN, VIDEO_NEEDS_GEMINI, "No API key")):
+            if isinstance(exc, GenerationSetupError) or str(exc).startswith(
+                (VIDEO_NEEDS_PLAN, VIDEO_NEEDS_GEMINI, "No API key")
+            ):
                 break
     assert last is not None
     raise last

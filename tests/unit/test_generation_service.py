@@ -17,6 +17,7 @@ from animation_factory.core.models import (
     GenerationRoute,
     GenerationSettings,
     ImageProvider,
+    VideoSource,
 )
 
 
@@ -287,8 +288,12 @@ def test_video_routes_follow_the_settings(tmp_path: Path) -> None:
     with pytest.raises(gs.GenerationError, match="video model"):
         gs.make_video_generator(api.model_copy(update={"video_model": ""}), tmp_path, env={"GEMINI_API_KEY": "k"})
     openai = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.OPENAI, video_model="sora-2")
-    with pytest.raises(gs.GenerationError, match="retired"):
-        gs.make_video_generator(openai, tmp_path, env={"OPENAI_API_KEY": "k"})
+    # OpenAI images no longer decide the video maker: it stays on the website.
+    assert openai.video_source is VideoSource.GEMINI_WEBSITE
+    with pytest.raises(gs.GenerationSetupError, match="Gemini key"):
+        gs.make_video_generator(
+            openai.model_copy(update={"video_source": VideoSource.VEO}), tmp_path, env={"OPENAI_API_KEY": "k"}
+        )
     with pytest.raises(gs.GenerationError, match="No API key"):
         gs.make_video_generator(api, tmp_path, env={})
 

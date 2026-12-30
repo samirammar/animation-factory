@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from animation_factory.core import character_service, recipe_service
-from animation_factory.core.models import GenerationRoute, GenerationSettings
+from animation_factory.core.models import GenerationRoute, GenerationSettings, VideoSource
 from animation_factory.core.pipeline_service import ClipRecipe, FrameRecipe, VideoCut
 from animation_factory.features.new_clip.view import (
     ClipDraft,
@@ -115,7 +115,11 @@ def test_route_description_is_plain() -> None:
     assert route_description(GenerationSettings()).startswith("Gemini website (Veo), in a visible Chrome window")
     assert "Google AI plan" in route_description(GenerationSettings())
     api = GenerationSettings(route=GenerationRoute.API, video_model="veo-3.1-fast-generate-preview")
-    assert route_description(api) == "Gemini API, veo-3.1-fast-generate-preview"
+    assert route_description(api) == "Veo API, veo-3.1-fast-generate-preview"
+    fal = GenerationSettings(video_source=VideoSource.FAL, video_model="kling/v4.5-preview/image-to-video")
+    assert route_description(fal) == "fal.ai, kling/v4.5-preview/image-to-video"
+    mcp = GenerationSettings(video_source=VideoSource.MCP, mcp_server="npx -y video-mcp", mcp_tool="i2v")
+    assert route_description(mcp) == "MCP server npx -y video-mcp, tool i2v"
 
 
 def test_log_lines_move_the_step_tracker() -> None:

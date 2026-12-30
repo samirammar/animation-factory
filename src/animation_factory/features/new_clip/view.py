@@ -26,9 +26,9 @@ from ...core import pipeline_service, recipe_service
 from ...core.generation_service import GenerationError, make_video_generator
 from ...core.models import (
     Character,
-    GenerationRoute,
     GenerationSettings,
     Project,
+    VideoSource,
 )
 from ...core.pipeline_service import ClipRecipe, PipelineCancelled, VideoCut, VideoRecipe
 from ...core.project_manager import ProjectError
@@ -226,11 +226,16 @@ def _near_screen(color: str) -> bool:
 
 
 def route_description(settings: GenerationSettings) -> str:
-    if settings.route is GenerationRoute.BROWSER:
+    source = settings.video_source
+    if source is VideoSource.GEMINI_WEBSITE:
         window = "in a visible Chrome window" if settings.browser_visible else "in the background"
         return f"Gemini website (Veo), {window}. Making videos there needs a Google AI plan."
+    if source is VideoSource.MCP:
+        tool = settings.mcp_tool or "no tool chosen"
+        server = settings.mcp_server or "no server chosen"
+        return f"MCP server {server}, tool {tool}"
     model = settings.video_model or "no video model chosen"
-    return f"{settings.provider.label} API, {model}"
+    return f"{source.label}, {model}"
 
 
 def phase_for(message: str) -> str | None:

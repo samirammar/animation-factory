@@ -1,11 +1,22 @@
 """Run one animation clip from a recipe all the way to a Godot export.
 
 A recipe (JSON) names the character and animation, its timing, the
-reference images (model sheet), and one entry per frame: a prompt plus an
-optional pose guide, or an existing image to use as is. The pipeline:
+reference images (model sheet), and where the frames come from:
 
-1. generates every missing frame with the image route chosen in Settings
-   (frames already on disk are reused, so a rerun does not pay twice),
+* a **video** (the default in the app): one motion description. The video
+  route animates the character's reference image, the video is saved next
+  to the frames, the cleanest repeating stretch is found and the frames
+  are cut from it evenly. Motion from a video model is smoother and more
+  consistent than separately drawn frames. A video file the user already
+  has works the same way.
+* or one entry per **frame**: a prompt plus an optional pose guide, or an
+  existing image to use as is.
+
+The pipeline:
+
+1. makes the frames: cuts them from the video, or generates every missing
+   frame with the image route chosen in Settings (anything already on disk
+   is reused, so a rerun does not pay twice),
 2. imports the frames, then processes them (background key, shared scale,
    pivot alignment),
 3. runs the quality checks and regenerates the frames they flag, up to the
@@ -38,15 +49,20 @@ from . import (
     sprite_service,
     video_export_service,
 )
-from .constants import EXPORTS_DIR, WORKING_DIR
+from .constants import EXPORTS_DIR, PROJECT_FILE_NAME, WORKING_DIR
 from .generation_service import (
+    VIDEO_DURATIONS,
     GenerationError,
     GenerationRequest,
     ImageGenerator,
+    VideoGenerator,
+    VideoRequest,
+    generate_video_with_retries,
     generate_with_retries,
 )
 from .godot_export_service import ExportTarget, export_godot
 from .models import (
+    default_top_margin,
     AlignmentConfig,
     BackgroundRemovalConfig,
     BackgroundRemovalMode,
@@ -59,7 +75,9 @@ from .models import (
     ScaleMode,
     normalize_hex_color,
 )
-from ..processing.background import SCREEN_COLORS, choose_screen_color
+from ..processing import video_frames
+from ..processing.background import SCREEN_COLORS, choose_screen_color, sample_border_color
+from ..processing.errors import VideoFramesError
 from .project_manager import ProjectManager, ProjectValidationError
 
 logger = logging.getLogger(__name__)
@@ -97,6 +115,44 @@ class FrameRecipe(BaseModel):
         return self
 
 
+VIDEO_FILE_TYPES = (".mp4", ".mov", ".m4v", ".webm")
+
+
+class VideoRecipe(BaseModel):
+    """Cut the clip's frames from one video of the whole movement."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # What the character does, such as "running at full speed".
+    motion: str = ""
+    frame_count: int = Field(default=8, ge=2, le=64)
+    duration_s: int = 8
+    # Use this video instead of generating one.
+    file: str | None = None
+    # The image the video starts from; the first reference image if unset.
+    start_image: str | None = None
+
+    @field_validator("duration_s")
+    @classmethod
+    def _check_duration(cls, value: int) -> int:
+        if value not in VIDEO_DURATIONS:
+            raise ValueError("duration_s must be 4, 6 or 8")
+        return value
+
+    @field_validator("file")
+    @classmethod
+    def _check_file(cls, value: str | None) -> str | None:
+        if value and Path(value).suffix.lower() not in VIDEO_FILE_TYPES:
+            raise ValueError("the video file must be .mp4, .mov, .m4v or .webm")
+        return value or None
+
+    @model_validator(mode="after")
+    def _needs_something(self) -> VideoRecipe:
+        if not self.file and not self.motion.strip():
+            raise ValueError("a video needs a motion description or a video file")
+        return self
+
+
 class ClipRecipe(BaseModel):
     """One clip, as written in a ``*.json`` recipe file."""
 
@@ -122,7 +178,8 @@ class ClipRecipe(BaseModel):
     )
     style_prompt: str = ""
     references: list[str] = Field(default_factory=list)
-    frames: list[FrameRecipe] = Field(min_length=1, max_length=500)
+    video: VideoRecipe | None = None
+    frames: list[FrameRecipe] = Field(default_factory=list, max_length=500)
     regenerate_on: list[QualitySeverity] = Field(
         default_factory=lambda: [QualitySeverity.ERROR]
     )
@@ -145,6 +202,12 @@ class ClipRecipe(BaseModel):
             raise ValueError("only recipe version 1 is supported")
         return value
 
+    @model_validator(mode="after")
+    def _needs_frames_or_video(self) -> ClipRecipe:
+        if self.video is None and not self.frames:
+            raise ValueError("a recipe needs a video or at least one frame")
+        return self
+
 
 def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
     """Read a recipe; returns it with the folder its relative paths start from."""
@@ -161,12 +224,26 @@ def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
             f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()[:5]
         )
         raise ProjectValidationError(f"Recipe {recipe_path.name} is invalid: {problems}") from exc
-    base = recipe_path.parent
-    missing = [
+    video_files = [recipe.video.file, recipe.video.start_image] if recipe.video else []
+    refs = [
         ref
-        for ref in [*recipe.references, *(f.pose for f in recipe.frames if f.pose), *(f.image for f in recipe.frames if f.image)]
-        if ref and not (base / ref).is_file()
+        for ref in [
+            *recipe.references,
+            *(f.pose for f in recipe.frames if f.pose),
+            *(f.image for f in recipe.frames if f.image),
+            *video_files,
+        ]
+        if ref
     ]
+    # Paths start from the recipe's folder. Recipes the New clip screen saves
+    # in a project's recipes/ folder use paths from the project folder.
+    bases = [recipe_path.parent]
+    bases += [p for p in recipe_path.parents if (p / PROJECT_FILE_NAME).is_file()][:1]
+    base = recipe_path.parent
+    missing = [ref for ref in refs if not (base / ref).is_file()]
+    for candidate in bases[1:]:
+        if missing and all((candidate / ref).is_file() for ref in refs):
+            base, missing = candidate, []
     if missing:
         raise ProjectValidationError(
             f"Recipe {recipe_path.name} points at missing files: {', '.join(missing[:5])}"
@@ -175,6 +252,36 @@ def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
 
 
 # ------------------------------------------------------------------ result
+
+
+@dataclass
+class VideoCut:
+    """Where a clip's frames came from in its video."""
+
+    path: Path
+    fps: float
+    indices: list[int]
+    # "generated" (made this run), "file" (the user's own video) or "earlier".
+    origin: str = "earlier"
+    total: int = 0  # video frames read
+    cycle_start: int | None = None
+    cycle_period: int | None = None
+    match_percent: int | None = None
+
+    @property
+    def cycle_seconds(self) -> float | None:
+        return None if self.cycle_period is None else self.cycle_period / self.fps
+
+    def describe(self) -> str:
+        if self.cycle_period is None:
+            return (
+                f"No clean repeat was found, so the {len(self.indices)} frames are spread over "
+                "the whole movement."
+            )
+        return (
+            f"Found a repeating cycle of {self.cycle_seconds:.2f} s ({self.cycle_period} video "
+            f"frames, {self.match_percent}% loop match) and cut {len(self.indices)} frames from it."
+        )
 
 
 @dataclass
@@ -191,11 +298,27 @@ class PipelineResult:
     sheet_png: Path | None = None
     export_dir: Path | None = None
     preview: Path | None = None
+    video: VideoCut | None = None
 
     def summary(self) -> str:
-        lines = [
-            f"{len(self.frames)} frames ({self.generated} generated, {self.reused} reused), "
-            f"{self.rounds} quality {'round' if self.rounds == 1 else 'rounds'}",
+        if self.video is not None:
+            made = {
+                "generated": "made this run",
+                "file": "your video file",
+                "earlier": "made earlier",
+            }[self.video.origin]
+            lines = [
+                f"{len(self.frames)} frames cut from a video ({made}), "
+                f"{self.rounds} quality {'round' if self.rounds == 1 else 'rounds'}",
+                self.video.describe(),
+                f"Video: {self.video.path}",
+            ]
+        else:
+            lines = [
+                f"{len(self.frames)} frames ({self.generated} generated, {self.reused} reused), "
+                f"{self.rounds} quality {'round' if self.rounds == 1 else 'rounds'}",
+            ]
+        lines += [
             f"Quality: {self.errors} errors, {self.warnings} warnings. Not approved; "
             "review it in Quality Control.",
         ]
@@ -277,6 +400,7 @@ def _ensure_targets(project: Project, recipe: ClipRecipe) -> tuple[str, str]:
             width=recipe.frame_width or project.frame_width,
             height=recipe.frame_height or project.frame_height,
             scale_mode=recipe.scale_mode,
+            top_margin=default_top_margin(recipe.frame_height or project.frame_height),
         ),
         alignment=AlignmentConfig(pivot=PivotConfig(mode=recipe.pivot)),
     )
@@ -349,6 +473,178 @@ def _generate_frame(
     tmp.replace(target)
 
 
+VIDEO_NAME = "source"
+START_FRAME_NAME = "start_frame.png"
+CUT_INFO_NAME = "cut.json"
+
+
+def video_prompt(recipe: ClipRecipe, color: str) -> str:
+    """Ask for the movement as a steady shot the frames can be cut from."""
+    assert recipe.video is not None
+    name = SCREEN_COLORS.get(color, color)
+    motion = recipe.video.motion.strip().rstrip(".")
+    parts = [f"Generate a video. Animate this exact character: {motion}."]
+    if recipe.loop:
+        parts.append(
+            "Show the movement as a steady, natural, repeating cycle, like on a treadmill: the "
+            "character moves in place and does not travel across the picture."
+        )
+    else:
+        parts.append("Show the whole movement once, from start to finish, at a natural speed.")
+    parts.append(
+        "The camera does not move, zoom or cut. The full body stays in view the whole time, seen "
+        "from the side as in the image. Keep the same face, outfit, colors and proportions."
+    )
+    if recipe.style_prompt.strip():
+        parts.append(recipe.style_prompt.strip().rstrip(".") + ".")
+    parts.append(
+        f"The background stays plain flat pure {name} {color} the whole time: no ground, no "
+        "shadow, no other objects, no text. Silent."
+    )
+    return " ".join(parts)
+
+
+def _video_source(folder: Path) -> Path | None:
+    found = sorted(p for p in folder.glob(f"{VIDEO_NAME}.*") if p.suffix.lower() in VIDEO_FILE_TYPES)
+    return found[0] if found else None
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def _save_frame(rgb, target: Path) -> None:
+    tmp = target.with_suffix(".part")
+    Image.fromarray(rgb, "RGB").save(tmp, format="PNG")
+    tmp.replace(target)
+
+
+def _get_video(
+    recipe: ClipRecipe,
+    base: Path,
+    folder: Path,
+    generator: VideoGenerator | None,
+    *,
+    attempts: int,
+    regenerate: bool,
+    log: Log,
+) -> tuple[Path, str]:
+    """The clip's video and where it came from: "file", "earlier" or "generated"."""
+    assert recipe.video is not None
+    existing = _video_source(folder)
+    if recipe.video.file:
+        source = (base / recipe.video.file).resolve()
+        target = folder / f"{VIDEO_NAME}{source.suffix.lower()}"
+        if existing is not None and existing != target:
+            existing.unlink()
+        if not target.is_file() or target.read_bytes() != source.read_bytes():
+            shutil.copyfile(source, target)
+        log(f"Using the video {source.name}.")
+        return target, "file"
+    if existing is not None and not regenerate:
+        log("Reusing the video made earlier.")
+        return existing, "earlier"
+    if generator is None:
+        raise GenerationError("The clip's video has not been made yet and generation is off.")
+    start = recipe.video.start_image or (recipe.references[0] if recipe.references else None)
+    if not start:
+        raise GenerationError(
+            "Add a reference image of the character on the Characters screen first: "
+            "the video starts from it."
+        )
+    with Image.open(base / start) as reference:
+        start_frame = video_frames.make_start_frame(reference, recipe.background.color)
+    start_path = folder / START_FRAME_NAME
+    start_frame.save(start_path, format="PNG")
+    log(f"Asking for the video ({recipe.video.duration_s} seconds)…")
+    data = generate_video_with_retries(
+        generator,
+        VideoRequest(
+            video_prompt(recipe, recipe.background.color),
+            image=start_path,
+            duration_s=recipe.video.duration_s,
+        ),
+        attempts,
+    )
+    if existing is not None:
+        _archive(existing)
+    target = folder / f"{VIDEO_NAME}.mp4"
+    _write_atomic(target, data)
+    return target, "generated"
+
+
+def _cut_video(
+    recipe: ClipRecipe,
+    video_path: Path,
+    folder: Path,
+    log: Log,
+) -> tuple[ClipRecipe, VideoCut, list]:
+    """Find the cycle, choose the frames and match the key to the video's backdrop."""
+    assert recipe.video is not None
+    log("Reading the video and looking for a clean cycle…")
+    try:
+        decoded = video_frames.read_video(video_path)
+        screen = video_frames.detect_screen_color(decoded.frames)
+        features, _ = video_frames.frame_features(decoded.frames, screen)
+    except VideoFramesError as exc:
+        raise GenerationError(str(exc)) from exc
+    distances = video_frames.distance_matrix(features)
+    count = recipe.video.frame_count
+    cut = VideoCut(video_path, decoded.fps, [], total=len(decoded.frames))
+    cycle = video_frames.find_cycle(distances, decoded.fps) if recipe.loop else None
+    if cycle is not None:
+        cut.indices = video_frames.pick_frames(cycle.start, cycle.period, count)
+        cut.cycle_start, cut.cycle_period = cycle.start, cycle.period
+        cut.match_percent = cycle.match_percent
+    else:
+        first, last = video_frames.moving_range(distances)
+        cut.indices = video_frames.pick_frames(first, last - first + 1, count)
+    if len(cut.indices) < count:
+        log(f"The cycle only has {len(cut.indices)} different video frames, so the clip has that many.")
+    # Key the frames against the backdrop the video really has.
+    if screen is not None:
+        background = BackgroundRemovalConfig(mode=BackgroundRemovalMode.SCREEN, color=screen, tolerance=35)
+    else:
+        border = sample_border_color(Image.fromarray(decoded.frames[cut.indices[0]], "RGB"))
+        background = BackgroundRemovalConfig(mode=BackgroundRemovalMode.COLOR, color=border, tolerance=12)
+        log(f"The video is not on a screen color; keying out its backdrop {border} instead.")
+    recipe = recipe.model_copy(update={"background": background})
+    log(cut.describe())
+    info = {
+        "video": video_path.name,
+        "fps": decoded.fps,
+        "source_fps": decoded.source_fps,
+        "frames_read": len(decoded.frames),
+        "indices": cut.indices,
+        "cycle": None
+        if cycle is None
+        else {
+            "start": cycle.start,
+            "period": cycle.period,
+            "seconds": round(cycle.seconds, 3),
+            "match_percent": cycle.match_percent,
+        },
+        "background": background.model_dump(mode="json"),
+    }
+    _write_atomic(folder / CUT_INFO_NAME, json.dumps(info, indent=2).encode("utf-8"))
+    return recipe, cut, decoded.frames
+
+
+def _neighbour(cut: VideoCut, position: int, total: int, tried: set[int]) -> int | None:
+    """A video frame next to the one at ``position`` that has not been used yet."""
+    current = cut.indices[position]
+    low, high = 0, total - 1
+    if cut.cycle_period is not None and cut.cycle_start is not None:
+        low, high = cut.cycle_start, cut.cycle_start + cut.cycle_period - 1
+    for step in (1, -1, 2, -2):
+        candidate = current + step
+        if low <= candidate <= high and candidate not in cut.indices and candidate not in tried:
+            return candidate
+    return None
+
+
 def _import_and_check(
     manager: ProjectManager,
     project: Project,
@@ -381,6 +677,7 @@ def run_pipeline(
     base: Path,
     generator: ImageGenerator | None,
     *,
+    video_generator: VideoGenerator | None = None,
     attempts: int = 3,
     regenerate: bool = False,
     export: bool = True,
@@ -389,6 +686,9 @@ def run_pipeline(
     cancel_event: threading.Event | None = None,
 ) -> PipelineResult:
     """Run the whole clip. ``generator=None`` only uses frames already on disk.
+
+    Recipes with a ``video`` use ``video_generator`` instead (``None`` only
+    reuses the video already made or the recipe's own video file).
 
     ``cancel_event`` is checked between frames and steps; a running image
     request finishes first. Frames already made are kept for the next run.
@@ -407,6 +707,14 @@ def run_pipeline(
     folder = generated_dir(project, recipe)
     folder.mkdir(parents=True, exist_ok=True)
     recipe = resolve_screen_color(recipe, base, log)
+
+    if recipe.video is not None:
+        return _run_video_clip(
+            manager, project, recipe, base, folder, video_generator,
+            attempts=attempts, regenerate=regenerate, export=export, log=log,
+            ready=on_frame, check_cancel=check_cancel,
+        )
+
     character_id, animation_id = _ensure_targets(project, recipe)
     frames = [_frame_path(folder, i) for i in range(len(recipe.frames))]
     result = PipelineResult(character_id, animation_id, frames)
@@ -465,34 +773,118 @@ def run_pipeline(
             ready(index)
     result.unresolved_frames = flagged
     manager.save_project(project)
-
-    # 4. Sheet, Godot export, preview.
     if export:
-        log("Building the sprite sheet…")
-        saved = sprite_service.generate_sprite_sheet(project, character_id, animation_id)
-        result.sheet_png = saved.png_path
-        targets = [
-            ExportTarget(c.id, a.id)
-            for c in project.characters
-            for a in c.animations
-            if a.frames
-        ]
-        log("Exporting to Godot…")
-        exported = export_godot(project, targets)
-        result.export_dir = exported.target_dir
-        preview = project.directory / EXPORTS_DIR / PREVIEWS_DIR / f"{_slug(recipe.character)}_{_slug(recipe.animation)}.mp4"
-        animation = character_service.get_animation(
-            character_service.get_character(project, character_id), animation_id
+        _export(manager, project, recipe, result, log)
+    return result
+
+
+def _export(manager: ProjectManager, project: Project, recipe: ClipRecipe, result: PipelineResult, log: Log) -> None:
+    """Sheet, Godot export and preview video for a finished clip."""
+    assert project.directory is not None
+    character_id, animation_id = result.character_id, result.animation_id
+    log("Building the sprite sheet…")
+    saved = sprite_service.generate_sprite_sheet(project, character_id, animation_id)
+    result.sheet_png = saved.png_path
+    targets = [
+        ExportTarget(c.id, a.id)
+        for c in project.characters
+        for a in c.animations
+        if a.frames
+    ]
+    log("Exporting to Godot…")
+    exported = export_godot(project, targets)
+    result.export_dir = exported.target_dir
+    preview = project.directory / EXPORTS_DIR / PREVIEWS_DIR / f"{_slug(recipe.character)}_{_slug(recipe.animation)}.mp4"
+    animation = character_service.get_animation(
+        character_service.get_character(project, character_id), animation_id
+    )
+    options = video_export_service.VideoExportOptions(
+        fps=animation.fps,
+        scale=video_export_service.suggest_video_scale(
+            recipe.frame_width or project.frame_width, recipe.frame_height or project.frame_height
+        ),
+    )
+    log("Writing the preview video…")
+    result.preview = video_export_service.export_video(
+        project, character_id, animation_id, preview, options=options
+    )
+    manager.save_project(project)
+
+
+def _run_video_clip(
+    manager: ProjectManager,
+    project: Project,
+    recipe: ClipRecipe,
+    base: Path,
+    folder: Path,
+    generator: VideoGenerator | None,
+    *,
+    attempts: int,
+    regenerate: bool,
+    export: bool,
+    log: Log,
+    ready: FrameReady | None,
+    check_cancel: Callable[[], None],
+) -> PipelineResult:
+    """Video clips: get the video, cut the frames, check them, swap flagged ones."""
+    assert recipe.video is not None
+    check_cancel()
+    video_path, origin = _get_video(
+        recipe, base, folder, generator, attempts=attempts, regenerate=regenerate, log=log
+    )
+    check_cancel()
+    recipe, cut, decoded = _cut_video(recipe, video_path, folder, log)
+    cut.origin = origin
+    made = origin == "generated"
+    for stale in folder.glob("frame_*.png"):
+        stale.unlink()
+    frames = [_frame_path(folder, i) for i in range(len(cut.indices))]
+    for position, (index, target) in enumerate(zip(cut.indices, frames)):
+        _save_frame(decoded[index], target)
+        if ready is not None:
+            ready(position, target)
+
+    character_id, animation_id = _ensure_targets(project, recipe)
+    result = PipelineResult(character_id, animation_id, frames, video=cut)
+    result.generated = len(frames) if made else 0
+    result.reused = 0 if made else len(frames)
+
+    tried: set[int] = set()
+    flagged: list[int] = []
+    for round_no in range(1, max(1, attempts) + 1):
+        check_cancel()
+        result.rounds = round_no
+        log(f"Processing and checking (round {round_no})…")
+        character_id, animation_id, report = _import_and_check(
+            manager, project, character_id, animation_id, frames, recipe
         )
-        options = video_export_service.VideoExportOptions(
-            fps=animation.fps,
-            scale=video_export_service.suggest_video_scale(
-                recipe.frame_width or project.frame_width, recipe.frame_height or project.frame_height
-            ),
+        result.character_id, result.animation_id = character_id, animation_id
+        result.errors, result.warnings = report.error_count, report.warning_count
+        flagged = sorted(
+            {
+                issue.frame_index
+                for issue in report.issues
+                if issue.frame_index is not None
+                and (issue.severity in recipe.regenerate_on or issue.check in ALWAYS_REGENERATE)
+            }
         )
-        log("Writing the preview video…")
-        result.preview = video_export_service.export_video(
-            project, character_id, animation_id, preview, options=options
-        )
-        manager.save_project(project)
+        swaps = []
+        for position in flagged:
+            candidate = _neighbour(cut, position, len(decoded), tried)
+            if candidate is not None:
+                swaps.append((position, candidate))
+        if not swaps or round_no == attempts:
+            break
+        for position, candidate in swaps:
+            log(f"Frame {position + 1} was flagged; using the video frame next to it instead.")
+            tried.add(cut.indices[position])
+            cut.indices[position] = candidate
+            _archive(frames[position])
+            _save_frame(decoded[candidate], frames[position])
+            if ready is not None:
+                ready(position, frames[position])
+    result.unresolved_frames = flagged
+    manager.save_project(project)
+    if export:
+        _export(manager, project, recipe, result, log)
     return result

@@ -21,7 +21,7 @@ from ..utils.files import atomic_write_json, slugify, unique_path
 from .character_service import get_character
 from .constants import SOURCES_DIR
 from .models import Project
-from .pipeline_service import ClipRecipe
+from .pipeline_service import VIDEO_FILE_TYPES, ClipRecipe
 from .project_manager import ProjectStorageError, ProjectValidationError
 
 RECIPES_DIR = "recipes"
@@ -92,10 +92,30 @@ def import_pose_guide(project: Project, character_id: str, source: str | Path) -
     return destination.relative_to(project_dir).as_posix()
 
 
+def import_video(project: Project, character_id: str, source: str | Path) -> str:
+    """Copy a video file into the character's folder; returns its project-relative path."""
+    project_dir = _project_dir(project).resolve()
+    character = get_character(project, character_id)
+    path = Path(source).expanduser()
+    if path.suffix.lower() not in VIDEO_FILE_TYPES:
+        raise ProjectValidationError("Choose an .mp4, .mov, .m4v or .webm video.")
+    if not path.is_file():
+        raise ProjectValidationError(f"Video not found: {path}")
+    folder = project_dir / SOURCES_DIR / "characters" / character.id / "videos"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = unique_path(folder, path.name)
+        shutil.copy2(path, destination)
+    except OSError as exc:
+        raise ProjectStorageError(f"Could not copy the video: {exc}") from exc
+    return destination.relative_to(project_dir).as_posix()
+
+
 __all__ = [
     "RECIPES_DIR",
     "SavedRecipe",
     "import_pose_guide",
+    "import_video",
     "list_recipes",
     "recipe_path",
     "save_recipe",

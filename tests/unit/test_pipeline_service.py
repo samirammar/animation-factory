@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
+from pydantic import ValidationError
 
-from animation_factory.core import pipeline_service
+from animation_factory.core import pipeline_service, recipe_service
 from animation_factory.core.generation_service import GenerationError
+from animation_factory.core.models import default_top_margin
 from animation_factory.core.project_manager import ProjectValidationError
 
 GREEN = (0, 255, 0, 255)
@@ -194,3 +196,174 @@ def test_stop_keeps_frames_made_so_far(manager, tmp_path: Path) -> None:
         )
     folder = pipeline_service.generated_dir(project, recipe)
     assert sorted(p.name for p in folder.glob("frame_*.png")) == ["frame_0001.png", "frame_0002.png"]
+
+
+# ------------------------------------------------------------- video clips
+
+from test_video_frames import runner_frame, write_video  # noqa: E402
+
+
+class FakeVideoGenerator:
+    """Returns a runner video: a still lead-in, then five 10-frame strides."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.requests: list = []
+
+    def generate_video(self, request) -> bytes:
+        self.requests.append(request)
+        frames = [runner_frame(0.0) for _ in range(8)] + [runner_frame(t / 10) for t in range(50)]
+        return write_video(self.tmp_path / f"made{len(self.requests)}.mp4", frames, 24.0).read_bytes()
+
+
+class NoVideo:
+    def generate_video(self, request) -> bytes:
+        raise AssertionError("no new video should be made")
+
+
+def _video_recipe(tmp_path: Path, **video) -> pipeline_service.ClipRecipe:
+    sheet = Image.new("RGBA", (120, 240), (0, 0, 0, 0))
+    ImageDraw.Draw(sheet).rectangle((40, 20, 80, 230), fill=(150, 90, 60, 255))
+    sheet.save(tmp_path / "sheet.png")
+    return pipeline_service.ClipRecipe(
+        character="Ahmose",
+        animation="Run",
+        fps=12,
+        frame_width=64,
+        frame_height=64,
+        references=["sheet.png"],
+        video=pipeline_service.VideoRecipe(motion="running at full speed", frame_count=5, **video),
+    )
+
+
+def test_recipes_saved_in_a_project_rebuild_from_the_command_line(manager, tmp_path: Path) -> None:
+    # The New clip screen saves recipes in <project>/recipes/ with paths from
+    # the project folder; komaya build must still find the files.
+    project = _project(manager, tmp_path)
+    ref = project.directory / "sources" / "tock.png"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (16, 32), (200, 150, 60, 255)).save(ref)
+    recipe = pipeline_service.ClipRecipe(
+        character="Tock", animation="Run", references=["sources/tock.png"],
+        video=pipeline_service.VideoRecipe(motion="running"),
+    )
+    path = recipe_service.save_recipe(project, recipe)
+    loaded, base = pipeline_service.load_recipe(path)
+    assert base == project.directory.resolve() and loaded.references == ["sources/tock.png"]
+    # Paths next to the recipe file still win when they exist there.
+    (path.parent / "sources").mkdir()
+    Image.new("RGBA", (16, 32)).save(path.parent / "sources" / "tock.png")
+    assert pipeline_service.load_recipe(path)[1] == path.parent
+
+
+def test_a_video_clip_is_cut_from_one_clean_stride(manager, tmp_path: Path) -> None:
+    project = _project(manager, tmp_path)
+    recipe = _video_recipe(tmp_path)
+    maker = FakeVideoGenerator(tmp_path)
+    seen: list[int] = []
+    result = pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, None, video_generator=maker,
+        on_frame=lambda i, _p: seen.append(i), log=lambda _m: None,
+    )
+    folder = pipeline_service.generated_dir(project, recipe)
+    # The video and the image it started from are kept next to the frames.
+    assert (folder / "source.mp4").is_file() and (folder / "start_frame.png").is_file()
+    with Image.open(folder / "start_frame.png") as start:
+        assert start.size == (1280, 720)
+    request = maker.requests[0]
+    assert request.image == folder / "start_frame.png" and request.duration_s == 8
+    assert "running at full speed" in request.prompt and "treadmill" in request.prompt
+    assert "green #00FF00" in request.prompt
+    # One stride is 10 video frames; 5 frames are cut from it, 2 apart.
+    cut = result.video
+    assert cut is not None and cut.origin == "generated"
+    assert cut.cycle_period == 10 and cut.match_percent >= 90
+    assert [b - a for a, b in zip(cut.indices, cut.indices[1:])] == [2, 2, 2, 2]
+    assert seen == [0, 1, 2, 3, 4]
+    assert [p.name for p in result.frames] == [f"frame_000{i}.png" for i in range(1, 6)]
+    info = json.loads((folder / "cut.json").read_text())
+    assert info["indices"] == cut.indices and info["cycle"]["period"] == 10
+    assert info["background"]["mode"] == "screen"
+    animation = project.characters[0].animations[0]
+    assert (animation.name, animation.fps, len(animation.frames)) == ("Run", 12, 5)
+    # Headroom above the tallest frame, so no frame touches the top edge.
+    margin = animation.processing.normalization.top_margin
+    assert margin == default_top_margin(animation.processing.normalization.height) and margin >= 2
+    assert result.sheet_png is not None and result.sheet_png.is_file()
+    assert "cut from a video (made this run)" in result.summary()
+
+
+def test_a_rerun_reuses_the_video_instead_of_paying_again(manager, tmp_path: Path) -> None:
+    project = _project(manager, tmp_path)
+    recipe = _video_recipe(tmp_path)
+    pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, None, video_generator=FakeVideoGenerator(tmp_path), export=False
+    )
+    again = pipeline_service.run_pipeline(
+        manager, project, recipe.model_copy(update={"video": recipe.video.model_copy(update={"frame_count": 10})}),
+        tmp_path, None, video_generator=NoVideo(), export=False,
+    )
+    assert again.video is not None and again.video.origin == "earlier"
+    assert len(again.frames) == 10 and len(project.characters[0].animations[0].frames) == 10
+    assert not (pipeline_service.generated_dir(project, recipe) / "frame_0011.png").exists()
+
+
+def test_the_users_own_video_file_works_without_a_video_maker(manager, tmp_path: Path) -> None:
+    project = _project(manager, tmp_path)
+    frames = [runner_frame(t / 10, background=(255, 0, 255)) for t in range(40)]
+    write_video(tmp_path / "take.mp4", frames, 24.0)
+    recipe = _video_recipe(tmp_path, file="take.mp4")
+    result = pipeline_service.run_pipeline(manager, project, recipe, tmp_path, None, export=False)
+    assert result.video is not None and result.video.origin == "file"
+    assert result.video.path.name == "source.mp4"
+    info = json.loads((pipeline_service.generated_dir(project, recipe) / "cut.json").read_text())
+    assert info["background"] == {"mode": "screen", "color": "#FF00FF", "tolerance": 35}
+
+
+def test_play_once_spreads_frames_over_the_whole_movement(manager, tmp_path: Path) -> None:
+    project = _project(manager, tmp_path)
+    recipe = _video_recipe(tmp_path).model_copy(update={"loop": False})
+    result = pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, None, video_generator=FakeVideoGenerator(tmp_path), export=False
+    )
+    cut = result.video
+    assert cut is not None and cut.cycle_period is None
+    assert cut.indices[0] <= 8 and cut.indices[-1] >= 45  # first move to the end
+
+
+def test_a_video_needs_a_reference_image_to_start_from(manager, tmp_path: Path) -> None:
+    project = _project(manager, tmp_path)
+    recipe = _video_recipe(tmp_path).model_copy(update={"references": []})
+    with pytest.raises(GenerationError, match="reference image"):
+        pipeline_service.run_pipeline(
+            manager, project, recipe, tmp_path, None, video_generator=FakeVideoGenerator(tmp_path)
+        )
+
+
+def test_video_recipes_are_checked() -> None:
+    with pytest.raises(ValidationError, match="video or at least one frame"):
+        pipeline_service.ClipRecipe(character="A", animation="Run")
+    with pytest.raises(ValidationError, match="motion description or a video file"):
+        pipeline_service.VideoRecipe()
+    with pytest.raises(ValidationError, match="4, 6 or 8"):
+        pipeline_service.VideoRecipe(motion="run", duration_s=10)
+    with pytest.raises(ValidationError, match=r"\.mp4"):
+        pipeline_service.VideoRecipe(file="take.gif")
+    assert pipeline_service.VideoRecipe(file="take.MOV").file == "take.MOV"
+
+
+def test_a_flagged_frame_is_swapped_for_its_neighbour_in_the_video() -> None:
+    cut = pipeline_service.VideoCut(Path("v.mp4"), 24.0, [10, 12, 14, 16, 18], total=60, cycle_start=10, cycle_period=10)
+    assert pipeline_service._neighbour(cut, 1, 60, set()) == 13
+    assert pipeline_service._neighbour(cut, 4, 60, {19}) == 17
+    edge = pipeline_service.VideoCut(Path("v.mp4"), 24.0, [10, 11, 12], total=60, cycle_start=10, cycle_period=3)
+    assert pipeline_service._neighbour(edge, 1, 60, set()) is None  # nothing left inside the cycle
+
+
+def test_video_prompt_reads_naturally(tmp_path: Path) -> None:
+    recipe = _video_recipe(tmp_path).model_copy(update={"style_prompt": "Crisp outlines"})
+    prompt = pipeline_service.video_prompt(recipe, "#FF00FF")
+    assert prompt.startswith("Generate a video. Animate this exact character: running at full speed.")
+    assert "magenta #FF00FF" in prompt and "Crisp outlines." in prompt
+    once = pipeline_service.video_prompt(recipe.model_copy(update={"loop": False}), "#00FF00")
+    assert "whole movement once" in once and "treadmill" not in once

@@ -22,15 +22,16 @@ def build_command(argv: list[str]) -> int:
     from pathlib import Path
 
     from .core import pipeline_service
-    from .core.generation_service import GenerationError, make_generator
+    from .core.generation_service import GenerationError, make_generator, make_video_generator
     from .core.project_manager import ProjectError, ProjectManager
     from .utils.files import slugify
 
     parser = argparse.ArgumentParser(
         prog="komaya build",
         description=(
-            "Generate, process, check and export one animation clip from a recipe. "
-            "Uses the image route chosen in Settings. Never approves the result."
+            "Make, process, check and export one animation clip from a recipe. Video recipes "
+            "cut their frames from a video (made with the route chosen in Settings, or the "
+            "recipe's own file); frame recipes draw each frame. Never approves the result."
         ),
     )
     parser.add_argument("recipe", help="clip recipe (.json)")
@@ -38,7 +39,7 @@ def build_command(argv: list[str]) -> int:
         "--project", required=True,
         help="project folder; created (with the recipe's character) if it does not exist",
     )
-    parser.add_argument("--no-generate", action="store_true", help="only use frames already on disk")
+    parser.add_argument("--no-generate", action="store_true", help="only use frames or a video already on disk")
     parser.add_argument("--regenerate", action="store_true", help="generate every frame again")
     parser.add_argument("--no-export", action="store_true", help="stop after the quality check")
     args = parser.parse_args(argv)
@@ -63,9 +64,15 @@ def build_command(argv: list[str]) -> int:
             project = manager.create_project(folder.name, parent_dir=folder.parent)
         say(f"Project: {project.directory}")
         generation = store.settings.generation
-        generator = None if args.no_generate else make_generator(generation, store.data_dir)
+        generator = video_generator = None
+        if not args.no_generate:
+            if recipe.video is None:
+                generator = make_generator(generation, store.data_dir)
+            elif not recipe.video.file:
+                video_generator = make_video_generator(generation, store.data_dir)
         result = pipeline_service.run_pipeline(
             manager, project, recipe, base, generator,
+            video_generator=video_generator,
             attempts=generation.max_attempts,
             regenerate=args.regenerate,
             export=not args.no_export,

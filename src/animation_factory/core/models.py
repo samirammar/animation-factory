@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -228,6 +229,19 @@ class NormalizationConfig(BaseModel):
     height: int = Field(default=DEFAULT_FRAME_HEIGHT, ge=MIN_FRAME_SIZE, le=MAX_FRAME_SIZE)
     scale_mode: ScaleMode = ScaleMode.FIT
     allow_upscale: bool = False
+    # Empty pixels kept above the tallest frame when scaling (0 = none).
+    top_margin: int = Field(default=0, ge=0, le=512)
+
+    @model_validator(mode="after")
+    def _margin_fits(self) -> "NormalizationConfig":
+        if self.top_margin >= self.height:
+            raise ValueError("top_margin must be smaller than the frame height")
+        return self
+
+
+def default_top_margin(height: int) -> int:
+    """Headroom for new clips: 4% of the frame height, at least 2 px."""
+    return min(height - 1, max(2, round(height * 0.04)))
 
 
 class FrameOffset(BaseModel):
@@ -705,6 +719,24 @@ class ImageProvider(StrEnum):
         return {"gemini": "Gemini", "openai": "OpenAI"}[self.value]
 
 
+class VideoSource(StrEnum):
+    """Where clip videos come from. The model is the user's choice, never fixed."""
+
+    GEMINI_WEBSITE = "gemini_website"
+    VEO = "veo"
+    FAL = "fal"
+    MCP = "mcp"
+
+    @property
+    def label(self) -> str:
+        return {
+            "gemini_website": "Gemini website",
+            "veo": "Veo API",
+            "fal": "fal.ai",
+            "mcp": "MCP server",
+        }[self.value]
+
+
 class GenerationSettings(BaseModel):
     """Where generated key poses come from.
 
@@ -719,13 +751,23 @@ class GenerationSettings(BaseModel):
     route: GenerationRoute = GenerationRoute.BROWSER
     provider: ImageProvider = ImageProvider.GEMINI
     model: str = Field(default="", max_length=200)
+    # Where clip videos come from, and the model to use there (Veo name or
+    # fal.ai endpoint id such as kling/v4.5-preview/image-to-video).
+    video_source: VideoSource = VideoSource.GEMINI_WEBSITE
+    video_model: str = Field(default="", max_length=200)
+    # Extra model inputs as a JSON object, merged into every video request
+    # (fal.ai input or MCP tool arguments), for models with their own fields.
+    video_options: str = Field(default="", max_length=4000)
+    # MCP route: a server command (stdio) or an https:// address, and the tool.
+    mcp_server: str = Field(default="", max_length=1000)
+    mcp_tool: str = Field(default="", max_length=200)
     browser_url: str = Field(default="https://gemini.google.com/app", max_length=500)
     browser_profile_dir: Path | None = None
     # Show the Chrome window while generating; off runs it in the background.
     browser_visible: bool = True
     max_attempts: int = Field(default=3, ge=1, le=10)
 
-    @field_validator("model")
+    @field_validator("model", "video_model")
     @classmethod
     def _strip_model(cls, value: str) -> str:
         value = value.strip()
@@ -734,6 +776,33 @@ class GenerationSettings(BaseModel):
         if any(ch.isspace() for ch in value):
             raise ValueError("model names cannot contain spaces")
         return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _video_source_from_old_settings(cls, data: object) -> object:
+        # Before video_source existed, the API route with Gemini meant Veo.
+        if isinstance(data, dict) and "video_source" not in data:
+            if data.get("route") == "api" and data.get("provider", "gemini") == "gemini":
+                data = {**data, "video_source": "veo"}
+        return data
+
+    @field_validator("video_options")
+    @classmethod
+    def _check_options(cls, value: str) -> str:
+        value = value.strip()
+        if value:
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"video options must be JSON: {exc.msg}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError('video options must be a JSON object, such as {"resolution": "480p"}')
+        return value
+
+    @field_validator("mcp_server", "mcp_tool")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("browser_url")
     @classmethod

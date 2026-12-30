@@ -243,3 +243,21 @@ def test_alignment_empty_frame_and_invalid_specs() -> None:
             AlignmentSpec(width=20, height=20, pivot_mode="bottom_center"),
             cancel_event=cancel,
         )
+
+
+def test_top_margin_keeps_the_tallest_frame_off_the_top_edge() -> None:
+    tall = _frame(40, 100, (10, 0, 30, 100))
+    short = _frame(40, 100, (10, 20, 30, 100))
+    spec = NormalizationSpec(width=64, height=64, scale_mode="fit", top_margin=5)
+    scale = compute_shared_scale([tall, short], spec)
+    assert scale == pytest.approx(59 / 100)
+    out = normalize_frame(tall, spec, scale=scale)
+    bbox = _bbox(out)
+    assert bbox is not None and bbox[3] - bbox[1] <= 59
+    no_margin = NormalizationSpec(width=64, height=64, scale_mode="fit")
+    assert compute_shared_scale([tall], no_margin) == pytest.approx(64 / 100)
+
+
+def test_top_margin_must_fit_the_canvas() -> None:
+    with pytest.raises(NormalizationError, match="top margin"):
+        NormalizationSpec(width=8, height=8, top_margin=8).validate()

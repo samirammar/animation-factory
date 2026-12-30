@@ -26,12 +26,17 @@ class NormalizationSpec:
     height: int
     scale_mode: str = "fit"  # "fit" | "match" | "none"
     allow_upscale: bool = False
+    # Empty rows kept above the tallest frame, so a jump or a raised arm
+    # never touches the top edge. Scaling only; "none" ignores it.
+    top_margin: int = 0
 
     def validate(self) -> None:
         if self.width < 1 or self.height < 1:
             raise NormalizationError("Canvas width and height must be positive.")
         if self.scale_mode not in ("fit", "match", "none"):
             raise NormalizationError(f"Unknown scale mode: '{self.scale_mode}'.")
+        if not 0 <= self.top_margin < self.height:
+            raise NormalizationError("The top margin must be smaller than the canvas height.")
 
 
 @dataclass(frozen=True)
@@ -133,7 +138,7 @@ def compute_shared_scale(
         max_height = max(max_height, bbox[3] - bbox[1])
     if max_width == 0 or max_height == 0:
         return 1.0
-    factor = min(spec.width / max_width, spec.height / max_height)
+    factor = min(spec.width / max_width, (spec.height - spec.top_margin) / max_height)
     if not spec.allow_upscale:
         factor = min(1.0, factor)
     return factor

@@ -7,6 +7,26 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Headroom above the character**: clips from New clip and `komaya build`,
+  and new animations, keep a top margin (4% of the frame height, at least
+  2 px) so a jump or raised arm no longer touches the top edge. Existing
+  animations are unchanged (`normalization.top_margin`, default 0).
+- **Choose the video model** (Settings, Make clip videos with): the Gemini
+  website, the Veo API, any fal.ai image-to-video model (such as Kling 4.5
+  Preview, with `FAL_KEY`), or a tool on any MCP server, local or remote
+  (Load tools lists them). Video options pass extra model inputs as JSON.
+  Komaya speaks MCP itself, with no new dependency. Setup errors are not
+  retried.
+- **Clips from video**: New clip now asks for a video of the character
+  moving (Gemini website on a Google AI plan, or a Veo model through the
+  Gemini API) or takes your own video file. Komaya finds the cleanest
+  repeating cycle, cuts the frames evenly from it, swaps flagged frames for
+  their neighbours in the video, and keeps `source.mp4`, `start_frame.png`
+  and `cut.json` next to the frames. The result shows the cut on a timeline.
+  Recipes gain a `video` block; frame recipes still work.
+- **Design with AI** (Characters): describe a character and Komaya draws it
+  standing, side view, removes the background, and saves it as the first
+  reference image.
 - **Image generation settings** (Settings, Image generation): generate key
   poses through the Gemini website in Chrome (the default, with a dedicated
   profile you sign in to once) or through an image API. The API route
@@ -79,6 +99,8 @@ This project follows semantic versioning once public releases begin.
 
 ### Fixed
 
+- `komaya build` now rebuilds recipes saved by the New clip screen, whose
+  paths start from the project folder.
 - The Quality Control verdict panel drew square, clipped corners (Flutter
   cannot round borders whose sides differ).
 - Character and animation dialog fields only filled half the dialog width.

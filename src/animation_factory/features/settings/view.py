@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 from ...core import generation_service
 from ...core.config import APP_NAME, APP_VERSION
 from ...core.events import AppEvent
-from ...core.models import GenerationRoute, GenerationSettings, ImageProvider
+from ...core.models import GenerationRoute, GenerationSettings, ImageProvider, VideoSource
 from ...ui.components.primitives import (
     card,
     divider,
@@ -34,6 +35,15 @@ if TYPE_CHECKING:
     from ...ui.app import FactoryApp
 
 SETTINGS_WIDTH = 720
+# Quick picks for fal.ai video models: (button, endpoint id). Any id works.
+FAL_PICKS: tuple[tuple[str, str], ...] = (("Kling 4.5 Preview", generation_service.FAL_EXAMPLE_MODEL),)
+VIDEO_MODEL_HELP = {
+    VideoSource.VEO: ("For example, veo-3.1-fast-generate-preview", "Any Veo model on your Gemini key. Load models lists them."),
+    VideoSource.FAL: (
+        f"For example, {generation_service.FAL_EXAMPLE_MODEL}",
+        "Any fal.ai image-to-video endpoint id, copied from the model's page on fal.ai.",
+    ),
+}
 
 
 class SettingsView:
@@ -113,25 +123,7 @@ class SettingsView:
             expand=True,
         )
         self.model_picker_row = ft.Row(controls=[self.model_picker], visible=False)
-        self.video_model_field = styled_text_field(
-            label="Video model",
-            value=gen.video_model,
-            hint_text="For example, veo-3.1-fast-generate-preview",
-            helper="Clips are cut from a video made by this Veo model. Gemini provider only.",
-            expand=True,
-        )
-        self.load_video_models_button = secondary_button(
-            "Load video models",
-            icon=ft.Icons.REFRESH,
-            on_click=self._load_video_models,
-        )
-        self.video_model_picker = styled_dropdown(
-            label="Available video models",
-            options=[],
-            on_select=self._on_video_model_pick,
-            expand=True,
-        )
-        self.video_model_picker_row = ft.Row(controls=[self.video_model_picker], visible=False)
+        self._build_video_controls(gen)
         self.models_status = ft.Text(size=12, color=COLORS.text_muted, visible=False)
         self.key_status = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         self.attempts_field = styled_text_field(
@@ -144,6 +136,203 @@ class SettingsView:
         self._refresh_browser_status()
         self._refresh_key_status()
         self._sync_route_groups()
+        self._sync_video_groups()
+
+    # ----------------------------------------------------------------- video
+
+    def _build_video_controls(self, gen: GenerationSettings) -> None:
+        self._video_source = gen.video_source
+        self.video_source_control = segmented_control(
+            options=[(source.value, source.label) for source in VideoSource],
+            selected=gen.video_source.value,
+            on_change=self._on_video_source_change,
+            tooltip="Where clip videos come from",
+        )
+        self.video_note = ft.Text(size=12, color=COLORS.text_muted)
+        self.video_model_field = styled_text_field(label="Video model", value=gen.video_model, expand=True)
+        self.load_video_models_button = secondary_button(
+            "Load models", icon=ft.Icons.REFRESH, on_click=self._load_video_models
+        )
+        self.video_model_picker = styled_dropdown(
+            label="Available video models", options=[], on_select=self._on_video_model_pick, expand=True
+        )
+        self.video_model_picker_row = ft.Row(controls=[self.video_model_picker], visible=False)
+        self.fal_picks = ft.Row(
+            spacing=4,
+            wrap=True,
+            controls=[
+                ft.Text("Quick pick", size=12, color=COLORS.text_muted),
+                *[
+                    ghost_button(label, color=COLORS.accent, on_click=lambda e, m=model: self._use_video_model(m))
+                    for label, model in FAL_PICKS
+                ],
+            ],
+        )
+        self.mcp_server_field = styled_text_field(
+            label="MCP server",
+            value=gen.mcp_server,
+            hint_text="npx -y some-video-mcp   or   https://example.hf.space/gradio_api/mcp/",
+            helper="A command that starts the server on this computer, or the server's https address.",
+            expand=True,
+        )
+        self.load_tools_button = secondary_button("Load tools", icon=ft.Icons.REFRESH, on_click=self._load_tools)
+        self.mcp_tool_field = styled_text_field(
+            label="Tool",
+            value=gen.mcp_tool,
+            hint_text="The tool that turns an image into a video",
+            expand=True,
+        )
+        self.mcp_tool_picker = styled_dropdown(
+            label="Tools on this server", options=[], on_select=self._on_tool_pick, expand=True
+        )
+        self.mcp_tool_picker_row = ft.Row(controls=[self.mcp_tool_picker], visible=False)
+        self.video_options_field = styled_text_field(
+            label="Video options (optional)",
+            value=gen.video_options,
+            hint_text='{"resolution": "480p"}',
+            multiline=True,
+            min_lines=2,
+            max_lines=4,
+            expand=True,
+        )
+        self.video_options_help = ft.Text(
+            'Extra model inputs as JSON. To send a value under the model\'s own name, use "{image}", '
+            '"{prompt}" or "{duration}", such as {"first_frame_url": "{image}"}.',
+            size=12,
+            color=COLORS.text_muted,
+        )
+        self.video_options_group = ft.Column(
+            spacing=6, tight=True, controls=[ft.Row(controls=[self.video_options_field]), self.video_options_help]
+        )
+        self.video_status = ft.Text(size=12, color=COLORS.text_muted, visible=False)
+        self.video_key_status = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        self.veo_row = ft.Row(
+            controls=[self.video_model_field, self.load_video_models_button],
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+        )
+        self.mcp_group = ft.Column(
+            spacing=12,
+            tight=True,
+            controls=[
+                ft.Row(
+                    controls=[self.mcp_server_field, self.load_tools_button],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
+                self.mcp_tool_picker_row,
+                self.mcp_tool_field,
+            ],
+        )
+
+    def _video_key_line(self) -> tuple[bool, str]:
+        source = self._video_source
+        if source is VideoSource.GEMINI_WEBSITE:
+            return True, ""
+        if source is VideoSource.VEO:
+            names, found = generation_service.api_key_env(ImageProvider.GEMINI)
+            return (True, f"Gemini key found in {found}.") if found else (
+                False, f"No Gemini key. Set {' or '.join(names)} and restart the app. Veo needs billing on the key."
+            )
+        if source is VideoSource.FAL:
+            found = next((n for n in generation_service.FAL_KEY_ENV if os.environ.get(n, "").strip()), None)
+            return (True, f"fal.ai key found in {found}.") if found else (
+                False, "No fal.ai key. Set FAL_KEY and restart the app. fal.ai bills per second of video."
+            )
+        token = os.environ.get("KOMAYA_MCP_TOKEN", "").strip()
+        return True, (
+            "Token found in KOMAYA_MCP_TOKEN; it is sent to https servers."
+            if token
+            else "Servers that need a token (such as Hugging Face) read it from KOMAYA_MCP_TOKEN."
+        )
+
+    def _sync_video_groups(self) -> None:
+        source = self._video_source
+        notes = {
+            VideoSource.GEMINI_WEBSITE: "Uses the browser above. Making videos there needs a Google AI plan "
+            "on the signed-in Google account.",
+            VideoSource.VEO: "Google's Veo models through the Gemini API.",
+            VideoSource.FAL: "Any image-to-video model on fal.ai, such as Kling 4.5.",
+            VideoSource.MCP: "A video tool on any MCP server. Komaya sends the start image and the prompt "
+            "and takes the video back.",
+        }
+        self.video_note.value = notes[source]
+        self.veo_row.visible = source in (VideoSource.VEO, VideoSource.FAL)
+        self.load_video_models_button.visible = source is VideoSource.VEO
+        if source in VIDEO_MODEL_HELP:
+            hint, helper = VIDEO_MODEL_HELP[source]
+            self.video_model_field.hint_text = hint
+            self.video_model_field.helper = helper
+        self.video_model_picker_row.visible = self.video_model_picker_row.visible and source is VideoSource.VEO
+        self.fal_picks.visible = source is VideoSource.FAL
+        self.mcp_group.visible = source is VideoSource.MCP
+        self.video_options_group.visible = source in (VideoSource.FAL, VideoSource.MCP)
+        ok, text = self._video_key_line()
+        self.video_key_status.visible = bool(text)
+        self.load_video_models_button.disabled = not ok
+        self.video_key_status.controls = [
+            ft.Icon(
+                ft.Icons.CHECK_CIRCLE_OUTLINE if ok else ft.Icons.WARNING_AMBER,
+                size=16,
+                color=COLORS.success if ok else COLORS.warning,
+            ),
+            ft.Text(text, size=12, color=COLORS.text_muted, expand=True),
+        ]
+
+    def _on_video_source_change(self, event: ft.Event[ft.SegmentedButton]) -> None:
+        value = self._choice(event)
+        if value:
+            self._video_source = VideoSource(value)
+            self.video_status.visible = False
+            self._sync_video_groups()
+            self.app.page.update()
+
+    def _use_video_model(self, model: str) -> None:
+        self.video_model_field.value = model
+        self.video_model_field.error = None
+        self.app.page.update()
+
+    def _on_tool_pick(self, event: ft.Event[ft.Dropdown]) -> None:
+        if event.control.value:
+            self.mcp_tool_field.value = event.control.value
+            self.mcp_tool_field.error = None
+            self.app.page.update()
+
+    async def _load_tools(self) -> None:
+        server = (self.mcp_server_field.value or "").strip()
+        self.mcp_server_field.error = None
+        if not server:
+            self.mcp_server_field.error = "Enter a server command or address first."
+            self.app.page.update()
+            return
+        self.load_tools_button.disabled = True
+        self.video_status.value = "Connecting to the MCP server…"
+        self.video_status.color = COLORS.text_muted
+        self.video_status.visible = True
+        self.app.page.update()
+        try:
+            tools = await asyncio.to_thread(generation_service.list_mcp_tools, server)
+        except generation_service.GenerationError as exc:
+            self.video_status.value = str(exc)
+            self.video_status.color = COLORS.error
+            self.mcp_tool_picker_row.visible = False
+        else:
+            self.mcp_tool_picker.options = [
+                ft.DropdownOption(key=t.name, text=f"{t.name}: {t.description[:60]}" if t.description else t.name)
+                for t in tools
+            ]
+            names = [t.name for t in tools]
+            self.mcp_tool_picker.value = self.mcp_tool_field.value if self.mcp_tool_field.value in names else None
+            self.mcp_tool_picker_row.visible = bool(tools)
+            self.video_status.value = (
+                f"{len(tools)} {'tool' if len(tools) == 1 else 'tools'} on this server. Pick the one that makes videos."
+                if tools
+                else "The server listed no tools."
+            )
+            self.video_status.color = COLORS.text_muted
+        finally:
+            self.load_tools_button.disabled = False
+        self.app.page.update()
 
     @staticmethod
     def _model_hint(provider: ImageProvider) -> str:
@@ -171,12 +360,6 @@ class SettingsView:
         names, found = generation_service.api_key_env(self._provider)
         self.load_models_button.disabled = found is None
         self.load_models_button.tooltip = None if found else "Set the API key first"
-        video_ok = found is not None and self._provider is ImageProvider.GEMINI
-        self.load_video_models_button.disabled = not video_ok
-        self.load_video_models_button.tooltip = (
-            None if video_ok else "Set the Gemini API key first" if self._provider is ImageProvider.GEMINI
-            else "Video models need the Gemini provider"
-        )
         if found:
             icon, color = ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success
             text = f"API key found in {found}."
@@ -266,17 +449,17 @@ class SettingsView:
             self.app.page.update()
 
     async def _load_video_models(self) -> None:
-        probe = GenerationSettings(route=GenerationRoute.API, provider=self._provider)
+        probe = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.GEMINI)
         self.load_video_models_button.disabled = True
-        self.models_status.value = "Asking Gemini for its video models…"
-        self.models_status.color = COLORS.text_muted
-        self.models_status.visible = True
+        self.video_status.value = "Asking Gemini for its video models…"
+        self.video_status.color = COLORS.text_muted
+        self.video_status.visible = True
         self.app.page.update()
         try:
             models = await asyncio.to_thread(generation_service.list_video_models, probe)
         except generation_service.GenerationError as exc:
-            self.models_status.value = str(exc)
-            self.models_status.color = COLORS.error
+            self.video_status.value = str(exc)
+            self.video_status.color = COLORS.error
             self.video_model_picker_row.visible = False
         else:
             self.video_model_picker.options = [ft.DropdownOption(key=m, text=m) for m in models]
@@ -284,14 +467,14 @@ class SettingsView:
                 self.video_model_field.value if self.video_model_field.value in models else None
             )
             self.video_model_picker_row.visible = bool(models)
-            self.models_status.value = (
+            self.video_status.value = (
                 f"{len(models)} video {'model' if len(models) == 1 else 'models'} available."
                 if models
                 else "Gemini listed no Veo models for this key. Veo needs billing on the key's project."
             )
-            self.models_status.color = COLORS.text_muted
+            self.video_status.color = COLORS.text_muted
         finally:
-            self._refresh_key_status()
+            self._sync_video_groups()
         self.app.page.update()
 
     async def _sign_in(self) -> None:
@@ -338,25 +521,33 @@ class SettingsView:
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
             self.model_picker_row,
-            ft.Row(
-                controls=[self.video_model_field, self.load_video_models_button],
-                spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.START,
-            ),
-            self.video_model_picker_row,
             self.models_status,
             self.key_status,
         ]
         return section(
             "Image and video generation",
             self._setting_row(
-                "Make characters and clips with",
-                "Browser uses the Gemini website in Chrome; its videos need a Google AI plan on "
-                "the signed-in account. API calls the models you choose and is billed by the provider.",
+                "Draw characters and frames with",
+                "Browser uses the Gemini website in Chrome and works on a free account. API calls "
+                "the image model you choose and is billed by the provider.",
                 self.route_control,
             ),
             self.browser_group,
             self.api_group,
+            divider(),
+            self._setting_row(
+                "Make clip videos with",
+                "Clips are cut from a video. Pick where it is made; the model is your choice.",
+                self.video_source_control,
+            ),
+            self.video_note,
+            self.veo_row,
+            self.video_model_picker_row,
+            self.fal_picks,
+            self.mcp_group,
+            self.video_options_group,
+            self.video_status,
+            self.video_key_status,
             self._setting_row(
                 "Attempts per frame",
                 "How many times a failed or rejected frame is generated again, from 1 to 10.",
@@ -604,7 +795,15 @@ class SettingsView:
 
 
     def _validated_generation(self, problems: list[str]) -> GenerationSettings | None:
-        for field in (self.model_field, self.video_model_field, self.attempts_field, self.browser_url_field):
+        for field in (
+            self.model_field,
+            self.video_model_field,
+            self.attempts_field,
+            self.browser_url_field,
+            self.video_options_field,
+            self.mcp_server_field,
+            self.mcp_tool_field,
+        ):
             field.error = None
         try:
             attempts = int((self.attempts_field.value or "").strip())
@@ -619,6 +818,16 @@ class SettingsView:
             self.model_field.error = "Type a model name or pick one from Load models."
             problems.append("the API route needs a model")
             return None
+        if self._video_source is VideoSource.FAL and not (self.video_model_field.value or "").strip():
+            self.video_model_field.error = "Enter the fal.ai model id, or use a quick pick."
+            problems.append("fal.ai needs a model")
+            return None
+        if self._video_source is VideoSource.MCP:
+            for field, what in ((self.mcp_server_field, "a server"), (self.mcp_tool_field, "a tool")):
+                if not (field.value or "").strip():
+                    field.error = f"Enter {what}, or use Load tools."
+                    problems.append(f"the MCP route needs {what}")
+                    return None
         current = self.app.settings_store.settings.generation
         try:
             return GenerationSettings.model_validate(
@@ -627,7 +836,11 @@ class SettingsView:
                     "route": self._route,
                     "provider": self._provider,
                     "model": model,
+                    "video_source": self._video_source,
                     "video_model": (self.video_model_field.value or "").strip(),
+                    "video_options": (self.video_options_field.value or "").strip(),
+                    "mcp_server": (self.mcp_server_field.value or "").strip(),
+                    "mcp_tool": (self.mcp_tool_field.value or "").strip(),
                     "browser_url": (self.browser_url_field.value or "").strip()
                     or current.browser_url,
                     "browser_visible": bool(self.browser_visible_switch.value),
@@ -639,6 +852,7 @@ class SettingsView:
             text = str(exc)
             target = (
                 self.browser_url_field if "browser_url" in text
+                else self.video_options_field if "video_options" in text
                 else self.video_model_field if "video_model" in text
                 else self.model_field
             )

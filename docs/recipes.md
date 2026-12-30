@@ -21,13 +21,33 @@ other because they come from the same shot.
    that stretch, and processes them like any other frames.
 4. **Check.** A flagged frame is swapped for its neighbour in the video.
 
-Making a video needs one of these:
+Where the video is made is chosen in Settings, **Make clip videos with**.
+The model is always your choice:
 
-- **Gemini website** (the default route): the Google account signed in to
-  Komaya's browser must be on a Google AI plan. Free accounts are told to
-  upgrade, and Komaya shows that message instead of retrying.
-- **Gemini API**: set `GEMINI_API_KEY` to a key with billing, choose a Veo
-  model in Settings (Load models lists them).
+| Choice | What you need |
+| --- | --- |
+| **Gemini website** (default) | The Google account signed in to Komaya's browser must be on a Google AI plan. Free accounts are told to upgrade, and Komaya shows that instead of retrying. |
+| **Veo API** | `GEMINI_API_KEY` for a project with billing, and a Veo model (Load models lists them). |
+| **fal.ai** | `FAL_KEY`, and any fal.ai image-to-video endpoint id, such as `kling/v4.5-preview/image-to-video` (Kling 4.5 Preview, the quick pick). fal.ai bills per second of video. |
+| **MCP server** | A server command (started on this computer) or an `https://` address, and the tool that makes videos (Load tools lists them). A token for servers that need one, such as Hugging Face, is read from `KOMAYA_MCP_TOKEN`. |
+
+Komaya sends the start image, the prompt and the length. Models name their
+inputs differently, so Komaya guesses the names (for MCP it reads the tool's
+input list) and **Video options** fixes the rest: a JSON object merged into
+every request. A value of `"{image}"`, `"{prompt}"` or `"{duration}"` puts
+that value under the model's own name:
+
+```json
+{"first_frame_url": "{image}", "resolution": "480p"}
+```
+
+Over MCP the video can come back as an embedded file, a link, or a file path
+from a local server. Gradio apps (Hugging Face Spaces with MCP turned on)
+only take image links, so Komaya uploads the start image to the app first.
+
+AnimeGen I2V has no hosted API yet, and its demo Space does not have MCP
+turned on. A copy of the Space with `mcp_server=True` would work through the
+MCP route. Komaya never runs models on your own computer.
 
 OpenAI has no video route.
 

@@ -415,9 +415,10 @@ video of the character doing it, finds one clean cycle, cuts the frames,
 cleans and checks them, then opens the clip for review. The video is kept
 next to the frames. You can also give it your own video with **Use my video**.
 
-Making videos needs a Google AI plan on the Gemini website, or a billed
-`GEMINI_API_KEY` with a Veo model chosen in **Settings**. Character drawings
-work on a free account.
+Pick where videos are made in **Settings**, **Make clip videos with**: the
+Gemini website (needs a Google AI plan), the Veo API, any fal.ai model such as
+Kling 4.5, or a tool on any MCP server. The model is your choice. Character
+drawings work on a free account.
 
 The same clip can be rebuilt from the terminal:
 `uv run komaya build RECIPE.json --project DIR`. See

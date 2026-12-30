@@ -7,6 +7,12 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Choose the video model** (Settings, Make clip videos with): the Gemini
+  website, the Veo API, any fal.ai image-to-video model (such as Kling 4.5
+  Preview, with `FAL_KEY`), or a tool on any MCP server, local or remote
+  (Load tools lists them). Video options pass extra model inputs as JSON.
+  Komaya speaks MCP itself, with no new dependency. Setup errors are not
+  retried.
 - **Clips from video**: New clip now asks for a video of the character
   moving (Gemini website on a Google AI plan, or a Veo model through the
   Gemini API) or takes your own video file. Komaya finds the cleanest

@@ -9,18 +9,26 @@ reference images (model sheet), and where the frames come from:
   are cut from it evenly. Motion from a video model is smoother and more
   consistent than separately drawn frames. A video file the user already
   has works the same way.
+* a **sprite sheet**: the same motion description, drawn by the image route
+  from Settings (the one that designs characters) as every pose of the
+  movement in one image. Drawing all poses together keeps the character the
+  same from frame to frame. The sheet is saved next to the frames, cut into
+  its poses (loose bits joined, touching poses split at the gaps) and a
+  marked copy shows every cut. A sheet the user already has works the same
+  way.
 * or one entry per **frame**: a prompt plus an optional pose guide, or an
   existing image to use as is.
 
 The pipeline:
 
-1. makes the frames: cuts them from the video, or generates every missing
-   frame with the image route chosen in Settings (anything already on disk
-   is reused, so a rerun does not pay twice),
+1. makes the frames: cuts them from the video or the sheet, or generates
+   every missing frame with the image route chosen in Settings (anything
+   already on disk is reused, so a rerun does not pay twice),
 2. imports the frames, then processes them (background key, shared scale,
    pivot alignment),
 3. runs the quality checks and regenerates the frames they flag, up to the
-   attempts limit,
+   attempts limit (a sheet with problems is drawn again and the better sheet
+   is kept),
 4. builds the sprite sheet, exports every animation with frames to Godot,
    and writes a preview video.
 
@@ -75,9 +83,9 @@ from .models import (
     ScaleMode,
     normalize_hex_color,
 )
-from ..processing import video_frames
+from ..processing import sheet_cutter, video_frames
 from ..processing.background import SCREEN_COLORS, choose_screen_color, sample_border_color
-from ..processing.errors import VideoFramesError
+from ..processing.errors import FrameDetectionError, VideoFramesError
 from .project_manager import ProjectManager, ProjectValidationError
 
 logger = logging.getLogger(__name__)
@@ -153,6 +161,33 @@ class VideoRecipe(BaseModel):
         return self
 
 
+class SheetRecipe(BaseModel):
+    """Cut the clip's frames from one sprite sheet of the whole movement."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # What the character does, such as "running at full speed".
+    motion: str = ""
+    frame_count: int = Field(
+        default=8, ge=sheet_cutter.MIN_SHEET_FRAMES, le=sheet_cutter.MAX_SHEET_FRAMES
+    )
+    # Use this sheet image instead of drawing one.
+    file: str | None = None
+
+    @field_validator("file")
+    @classmethod
+    def _check_file(cls, value: str | None) -> str | None:
+        if value and Path(value).suffix.lower() not in sheet_cutter.SHEET_IMAGE_TYPES:
+            raise ValueError("the sheet must be a .png, .jpg, .jpeg or .webp image")
+        return value or None
+
+    @model_validator(mode="after")
+    def _needs_something(self) -> SheetRecipe:
+        if not self.file and not self.motion.strip():
+            raise ValueError("a sprite sheet needs a motion description or a sheet image")
+        return self
+
+
 class ClipRecipe(BaseModel):
     """One clip, as written in a ``*.json`` recipe file."""
 
@@ -179,6 +214,7 @@ class ClipRecipe(BaseModel):
     style_prompt: str = ""
     references: list[str] = Field(default_factory=list)
     video: VideoRecipe | None = None
+    sheet: SheetRecipe | None = None
     frames: list[FrameRecipe] = Field(default_factory=list, max_length=500)
     regenerate_on: list[QualitySeverity] = Field(
         default_factory=lambda: [QualitySeverity.ERROR]
@@ -204,8 +240,10 @@ class ClipRecipe(BaseModel):
 
     @model_validator(mode="after")
     def _needs_frames_or_video(self) -> ClipRecipe:
-        if self.video is None and not self.frames:
-            raise ValueError("a recipe needs a video or at least one frame")
+        if self.video is None and self.sheet is None and not self.frames:
+            raise ValueError("a recipe needs a video, a sprite sheet or at least one frame")
+        if self.sheet is not None and (self.video is not None or self.frames):
+            raise ValueError("a recipe with a sprite sheet cannot also have a video or frames")
         return self
 
 
@@ -225,6 +263,8 @@ def load_recipe(path: str | Path) -> tuple[ClipRecipe, Path]:
         )
         raise ProjectValidationError(f"Recipe {recipe_path.name} is invalid: {problems}") from exc
     video_files = [recipe.video.file, recipe.video.start_image] if recipe.video else []
+    if recipe.sheet is not None:
+        video_files.append(recipe.sheet.file)
     refs = [
         ref
         for ref in [
@@ -285,6 +325,36 @@ class VideoCut:
 
 
 @dataclass
+class SheetInfo:
+    """Where a clip's frames came from in its sprite sheet."""
+
+    path: Path
+    marked: Path | None
+    columns: int
+    rows: int
+    method: str = "figures"
+    # "generated" (drawn this run), "file" (the user's own sheet) or "earlier".
+    origin: str = "earlier"
+    tries: int = 1  # sheets drawn this run
+    kept: int = 1  # which of them the frames come from
+    joined: int = 0
+    dropped: int = 0
+
+    def describe(self) -> str:
+        how = (
+            "each pose stood apart"
+            if self.method == "figures"
+            else "some poses touched, so they were split at the gaps between them"
+        )
+        text = f"Cut the sheet into its poses: {how}."
+        if self.joined:
+            text += f" {self.joined} loose {'bit was' if self.joined == 1 else 'bits were'} joined to a pose."
+        if self.tries > 1:
+            text += f" Drew {self.tries} sheets and used sheet {self.kept}, the one with the fewest problems."
+        return text
+
+
+@dataclass
 class PipelineResult:
     character_id: str
     animation_id: str
@@ -299,9 +369,22 @@ class PipelineResult:
     export_dir: Path | None = None
     preview: Path | None = None
     video: VideoCut | None = None
+    sheet: SheetInfo | None = None
 
     def summary(self) -> str:
-        if self.video is not None:
+        if self.sheet is not None:
+            made = {
+                "generated": "drawn this run",
+                "file": "your sheet",
+                "earlier": "drawn earlier",
+            }[self.sheet.origin]
+            lines = [
+                f"{len(self.frames)} frames cut from a sprite sheet ({made}), "
+                f"{self.rounds} quality {'round' if self.rounds == 1 else 'rounds'}",
+                self.sheet.describe(),
+                f"Sheet: {self.sheet.path}",
+            ]
+        elif self.video is not None:
             made = {
                 "generated": "made this run",
                 "file": "your video file",
@@ -688,7 +771,8 @@ def run_pipeline(
     """Run the whole clip. ``generator=None`` only uses frames already on disk.
 
     Recipes with a ``video`` use ``video_generator`` instead (``None`` only
-    reuses the video already made or the recipe's own video file).
+    reuses the video already made or the recipe's own video file). Recipes
+    with a ``sheet`` draw it with ``generator``, the image route.
 
     ``cancel_event`` is checked between frames and steps; a running image
     request finishes first. Frames already made are kept for the next run.
@@ -708,6 +792,12 @@ def run_pipeline(
     folder.mkdir(parents=True, exist_ok=True)
     recipe = resolve_screen_color(recipe, base, log)
 
+    if recipe.sheet is not None:
+        return _run_sheet_clip(
+            manager, project, recipe, base, folder, generator,
+            attempts=attempts, regenerate=regenerate, export=export, log=log,
+            ready=on_frame, check_cancel=check_cancel,
+        )
     if recipe.video is not None:
         return _run_video_clip(
             manager, project, recipe, base, folder, video_generator,
@@ -884,6 +974,264 @@ def _run_video_clip(
             if ready is not None:
                 ready(position, frames[position])
     result.unresolved_frames = flagged
+    manager.save_project(project)
+    if export:
+        _export(manager, project, recipe, result, log)
+    return result
+
+
+# ----------------------------------------------------------- sprite sheets
+
+SHEET_NAME = "sheet.png"
+SHEET_MARKED_NAME = "sheet_cut.png"
+SHEET_INFO_NAME = "sheet_cut.json"
+
+
+def sheet_prompt(recipe: ClipRecipe, color: str) -> str:
+    """Ask for every pose of the movement in one image the cutter can read."""
+    assert recipe.sheet is not None
+    count = recipe.sheet.frame_count
+    columns, rows = sheet_cutter.sheet_layout(count)
+    empty = columns * rows - count
+    motion = recipe.sheet.motion.strip().rstrip(".")
+    parts = ["Generate an image."]
+    if recipe.references:
+        parts.append(
+            "The attached images show the character. Draw this exact character: same face, "
+            "outfit, colors and proportions. Use them only for how the character looks."
+        )
+    parts.append(f"Draw a sprite sheet for a 2D game: the character {motion}, as {count} animation frames.")
+    layout = (
+        f"Lay the frames out in a grid of {columns} columns and {rows} "
+        f"{'row' if rows == 1 else 'rows'}, read left to right, top to bottom"
+    )
+    if empty:
+        layout += f", and leave the last {'cell' if empty == 1 else f'{empty} cells'} empty"
+    parts.append(layout + ".")
+    facing = "facing the same way as in the attached image" if recipe.references else "facing right"
+    parts.append(
+        f"Every frame shows the whole body at the same size and scale, seen from the side and "
+        f"{facing}, with the feet on the same ground line in each cell."
+    )
+    parts.append(
+        "Leave clear empty space around every frame: no frame touches another frame or the edge "
+        "of the image."
+    )
+    if recipe.loop:
+        parts.append(
+            "The frames are evenly spaced steps through one complete cycle of the movement, and "
+            "the last frame leads smoothly back into the first."
+        )
+    else:
+        parts.append("The frames are evenly spaced steps through the whole movement, from start to finish.")
+    parts.append(
+        "Only the pose changes from frame to frame. No numbers, labels, frame borders, grid "
+        "lines, shadows, ground or text."
+    )
+    if recipe.style_prompt.strip():
+        parts.append(recipe.style_prompt.strip().rstrip(".") + ".")
+    parts.append(screen_prompt(color))
+    return "\n\n".join(parts)
+
+
+def _get_sheet(
+    recipe: ClipRecipe,
+    base: Path,
+    folder: Path,
+    generator: ImageGenerator | None,
+    *,
+    attempts: int,
+    fresh: bool,
+    log: Log,
+) -> tuple[Path, str]:
+    """The clip's sheet and where it came from: "file", "earlier" or "generated"."""
+    assert recipe.sheet is not None
+    target = folder / SHEET_NAME
+    if recipe.sheet.file:
+        source = (base / recipe.sheet.file).resolve()
+        with Image.open(source) as image:
+            image.load()
+            sheet = image.convert("RGBA") if "A" in image.getbands() else image.convert("RGB")
+        sheet.save(target.with_name(SHEET_NAME + ".part"), format="PNG")
+        target.with_name(SHEET_NAME + ".part").replace(target)
+        log(f"Using the sheet {source.name}.")
+        return target, "file"
+    if target.is_file() and not fresh:
+        log("Reusing the sprite sheet drawn earlier.")
+        return target, "earlier"
+    if generator is None:
+        raise GenerationError("The clip's sprite sheet has not been drawn yet and generation is off.")
+    columns, rows = sheet_cutter.sheet_layout(recipe.sheet.frame_count)
+    log(f"Asking for the sprite sheet ({recipe.sheet.frame_count} poses, {columns} × {rows})…")
+    png = generate_with_retries(
+        generator,
+        GenerationRequest(
+            sheet_prompt(recipe, recipe.background.color),
+            tuple(base / ref for ref in recipe.references),
+        ),
+        attempts,
+    )
+    _archive(target)
+    _write_atomic(target, png)
+    return target, "generated"
+
+
+def _cut_sheet(
+    recipe: ClipRecipe, sheet_path: Path, folder: Path, log: Log
+) -> tuple[ClipRecipe, SheetInfo, list[Image.Image]]:
+    """Cut the poses and match the key to the sheet's real backdrop."""
+    assert recipe.sheet is not None
+    count = recipe.sheet.frame_count
+    columns, rows = sheet_cutter.sheet_layout(count)
+    log("Cutting the sheet into its poses…")
+    with Image.open(sheet_path) as image:
+        image.load()
+        cut = sheet_cutter.cut_sheet(image, count, columns=columns, rows=rows)
+        marked = sheet_cutter.mark_sheet(image, cut.regions)
+    if cut.backdrop is None:
+        background = BackgroundRemovalConfig(mode=BackgroundRemovalMode.NONE)
+    elif cut.screen:
+        background = BackgroundRemovalConfig(
+            mode=BackgroundRemovalMode.SCREEN, color=cut.backdrop, tolerance=35
+        )
+    else:
+        background = BackgroundRemovalConfig(
+            mode=BackgroundRemovalMode.COLOR, color=cut.backdrop, tolerance=24
+        )
+        log(f"The sheet is not on a screen color; keying out its backdrop {cut.backdrop} instead.")
+    marked_path = folder / SHEET_MARKED_NAME
+    marked.save(marked_path.with_name(SHEET_MARKED_NAME + ".part"), format="PNG")
+    marked_path.with_name(SHEET_MARKED_NAME + ".part").replace(marked_path)
+    info = SheetInfo(
+        sheet_path, marked_path, columns, rows, cut.method, joined=cut.joined, dropped=cut.dropped
+    )
+    log(cut.describe())
+    record = {
+        "sheet": sheet_path.name,
+        "layout": {"columns": columns, "rows": rows},
+        "method": cut.method,
+        "joined": cut.joined,
+        "dropped": cut.dropped,
+        "regions": [region.as_dict() for region in cut.regions],
+        "background": background.model_dump(mode="json"),
+    }
+    _write_atomic(folder / SHEET_INFO_NAME, json.dumps(record, indent=2).encode("utf-8"))
+    return recipe.model_copy(update={"background": background}), info, cut.frames
+
+
+def _flagged(recipe: ClipRecipe, report) -> list[int]:
+    return sorted(
+        {
+            issue.frame_index
+            for issue in report.issues
+            if issue.frame_index is not None
+            and (issue.severity in recipe.regenerate_on or issue.check in ALWAYS_REGENERATE)
+        }
+    )
+
+
+def _run_sheet_clip(
+    manager: ProjectManager,
+    project: Project,
+    recipe: ClipRecipe,
+    base: Path,
+    folder: Path,
+    generator: ImageGenerator | None,
+    *,
+    attempts: int,
+    regenerate: bool,
+    export: bool,
+    log: Log,
+    ready: FrameReady | None,
+    check_cancel: Callable[[], None],
+) -> PipelineResult:
+    """Sheet clips: draw (or take) the sheet, cut it, check; draw again and keep the better."""
+    assert recipe.sheet is not None
+    attempts = max(1, attempts)
+    count = recipe.sheet.frame_count
+    frames = [_frame_path(folder, i) for i in range(count)]
+    sheet_copy = folder / "sheet.best.png"
+    best: tuple[tuple[int, int], int] | None = None  # ((problems, warnings), try number)
+    drawn = 0
+    fresh = regenerate
+    result: PipelineResult | None = None
+    character_id = animation_id = ""
+    last_try = 0
+
+    def cut_and_check(sheet_path: Path, origin: str) -> tuple[PipelineResult, list[int]]:
+        nonlocal character_id, animation_id
+        cut_recipe, info, images = _cut_sheet(recipe, sheet_path, folder, log)
+        for stale in folder.glob("frame_*.png"):
+            stale.unlink()
+        for position, (image, target) in enumerate(zip(images, frames)):
+            tmp = target.with_suffix(".part")
+            image.save(tmp, format="PNG")
+            tmp.replace(target)
+            if ready is not None:
+                ready(position, target)
+        if not character_id:
+            character_id, animation_id = _ensure_targets(project, cut_recipe)
+        check_cancel()
+        log("Processing and checking (round 1)…")
+        character_id, animation_id, report = _import_and_check(
+            manager, project, character_id, animation_id, frames, cut_recipe
+        )
+        info.origin = origin
+        outcome = PipelineResult(character_id, animation_id, list(frames), sheet=info, rounds=1)
+        outcome.errors, outcome.warnings = report.error_count, report.warning_count
+        outcome.generated = count if origin == "generated" else 0
+        outcome.reused = 0 if origin == "generated" else count
+        return outcome, _flagged(cut_recipe, report)
+
+    for try_no in range(1, attempts + 1):
+        check_cancel()
+        sheet_path, origin = _get_sheet(
+            recipe, base, folder, generator, attempts=attempts, fresh=fresh, log=log
+        )
+        drawn += origin == "generated"
+        can_redraw = generator is not None and recipe.sheet.file is None and try_no < attempts
+        check_cancel()
+        try:
+            outcome, flagged = cut_and_check(sheet_path, origin)
+        except FrameDetectionError as exc:
+            if can_redraw:
+                log(f"{exc} Asking for a new sheet…")
+                fresh = True
+                continue
+            hint = (
+                " Set the frame count to the number of poses on your sheet."
+                if recipe.sheet.file
+                else " Try again, or describe the movement more simply."
+            )
+            raise GenerationError(f"{exc}{hint}") from exc
+        last_try = try_no
+        score = (len(flagged), outcome.warnings)
+        if best is None or score < best[0]:
+            best = (score, try_no)
+            shutil.copyfile(sheet_path, sheet_copy)
+        result = outcome
+        result.unresolved_frames = flagged
+        if not flagged or not can_redraw:
+            break
+        log(
+            f"{len(flagged)} {'frame was' if len(flagged) == 1 else 'frames were'} flagged; "
+            "drawing a new sheet and keeping the better one…"
+        )
+        fresh = True
+    if result is None or best is None:
+        raise GenerationError("No usable sprite sheet was made.")
+    if best[1] != last_try:
+        log(f"Going back to sheet {best[1]}: it had fewer problems.")
+        target = folder / SHEET_NAME
+        _archive(target)
+        shutil.copyfile(sheet_copy, target)
+        origin = result.sheet.origin if result.sheet else "generated"
+        result, flagged = cut_and_check(target, origin)
+        result.unresolved_frames = flagged
+    sheet_copy.unlink(missing_ok=True)
+    assert result.sheet is not None
+    result.sheet.tries = max(1, drawn)
+    result.sheet.kept = best[1] if drawn > 1 else 1
     manager.save_project(project)
     if export:
         _export(manager, project, recipe, result, log)

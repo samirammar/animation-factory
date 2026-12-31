@@ -1,15 +1,17 @@
-"""New clip: describe a movement; Komaya films it, finds one clean cycle and cuts the frames.
+"""New clip: describe a movement; Komaya films it or draws it as a sprite sheet, then cuts the frames.
 
 The screen edits a draft (kept per project while the app runs), saves it as a
 recipe inside the project, and runs :func:`pipeline_service.run_pipeline` in a
-worker thread. The video comes from the route chosen in Settings, or from a
-video file the user already has. A run belongs to the app, not the screen:
+worker thread. The video comes from the video route chosen in Settings, the
+sprite sheet from the image route (the one that designs characters), or the
+user brings a video or sheet they already have. A run belongs to the app, not the screen:
 switching screens keeps it going, and only Stop ends it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import threading
 from collections.abc import Callable
@@ -23,14 +25,23 @@ from PIL import Image
 from pydantic import ValidationError
 
 from ...core import pipeline_service, recipe_service
-from ...core.generation_service import GenerationError, make_video_generator
+from ...core.generation_service import GenerationError, make_generator, make_video_generator
 from ...core.models import (
     Character,
+    GenerationRoute,
     GenerationSettings,
     Project,
     VideoSource,
 )
-from ...core.pipeline_service import ClipRecipe, PipelineCancelled, VideoCut, VideoRecipe
+from ...core.pipeline_service import (
+    ClipRecipe,
+    PipelineCancelled,
+    SheetInfo,
+    SheetRecipe,
+    VideoCut,
+    VideoRecipe,
+)
+from ...processing.sheet_cutter import MAX_SHEET_FRAMES, MIN_SHEET_FRAMES, SHEET_IMAGE_TYPES, sheet_layout
 from ...core.project_manager import ProjectError
 from ...processing.background import SCREEN_COLORS, remove_screen_color, sample_border_color
 from ...processing.errors import ProcessingError
@@ -66,7 +77,13 @@ REF_THUMB = 64
 REEL_WIDTH = 560
 SCREEN_CHOICES = (("auto", "Auto"), ("#00FF00", "Green"), ("#FF00FF", "Magenta"), ("#0000FF", "Blue"))
 DURATION_CHOICES = (("4", "4 s"), ("6", "6 s"), ("8", "8 s"))
-SOURCE_CHOICES = (("generate", "Make a video"), ("file", "Use my video"))
+SOURCE_CHOICES = (
+    ("generate", "Make a video"),
+    ("sheet", "Draw a sheet"),
+    ("file", "My video"),
+    ("sheet_file", "My sheet"),
+)
+SHEET_SOURCES = ("sheet", "sheet_file")
 VIDEO_EXTENSIONS = ("mp4", "mov", "m4v", "webm")
 
 # Quick starts: (button, motion text, loops?)
@@ -78,6 +95,8 @@ PRESETS: tuple[tuple[str, str, bool], ...] = (
     ("Attack", "swinging their weapon in one strong strike, then returning to their stance", False),
 )
 PHASES = (("video", "Video"), ("cycle", "Cycle"), ("frames", "Frames"), ("check", "Check"))
+SHEET_PHASES = (("sheet", "Sheet"), ("cut", "Cut"), ("frames", "Frames"), ("check", "Check"))
+WAITING_PHASES = ("video", "cycle", "sheet", "cut")
 
 
 # ------------------------------------------------------------------ draft
@@ -96,8 +115,9 @@ class ClipDraft:
     motion: str = ""
     frame_count: int = 8
     duration: int = 8
-    source: str = "generate"  # or "file"
+    source: str = "generate"  # "sheet", "file" or "sheet_file"
     video_file: str | None = None  # project-relative
+    sheet_file: str | None = None  # project-relative
 
 
 _DRAFTS: dict[str, ClipDraft] = {}
@@ -133,14 +153,37 @@ def draft_to_recipe(project: Project, draft: ClipDraft) -> ClipRecipe:
     if draft.source == "file":
         if not draft.video_file:
             raise ValueError("Choose the video file to cut the frames from.")
+    elif draft.source == "sheet_file":
+        if not draft.sheet_file:
+            raise ValueError("Choose the sprite sheet to cut the frames from.")
     else:
         if not draft.motion.strip():
             raise ValueError("Describe what the character does, such as running at full speed.")
         if not character.reference_images:
+            what = "The sheet is drawn from it" if draft.source == "sheet" else "The video starts from it"
             raise ValueError(
-                f"{character.name} has no reference image yet. The video starts from it: add one, "
+                f"{character.name} has no reference image yet. {what}: add one, "
                 "or design one with AI, on the Characters screen."
             )
+    if draft.source in SHEET_SOURCES and not MIN_SHEET_FRAMES <= draft.frame_count <= MAX_SHEET_FRAMES:
+        raise ValueError(
+            f"A sprite sheet holds {MIN_SHEET_FRAMES} to {MAX_SHEET_FRAMES} poses; "
+            "make a video for longer clips."
+        )
+    video = sheet = None
+    if draft.source in SHEET_SOURCES:
+        sheet = SheetRecipe(
+            motion=draft.motion.strip(),
+            frame_count=draft.frame_count,
+            file=draft.sheet_file if draft.source == "sheet_file" else None,
+        )
+    else:
+        video = VideoRecipe(
+            motion=draft.motion.strip(),
+            frame_count=draft.frame_count,
+            duration_s=draft.duration,
+            file=draft.video_file if draft.source == "file" else None,
+        )
     try:
         return ClipRecipe(
             character=character.name,
@@ -152,12 +195,8 @@ def draft_to_recipe(project: Project, draft: ClipDraft) -> ClipRecipe:
             style_prompt=draft.style.strip(),
             references=list(character.reference_images),
             screen_color=draft.screen,
-            video=VideoRecipe(
-                motion=draft.motion.strip(),
-                frame_count=draft.frame_count,
-                duration_s=draft.duration,
-                file=draft.video_file if draft.source == "file" else None,
-            ),
+            video=video,
+            sheet=sheet,
         )
     except ValidationError as exc:
         first = exc.errors()[0]
@@ -177,7 +216,12 @@ def recipe_to_draft(project: Project, recipe: ClipRecipe) -> ClipDraft:
         style=recipe.style_prompt,
         screen=recipe.screen_color,
     )
-    if recipe.video is not None:
+    if recipe.sheet is not None:
+        draft.motion = recipe.sheet.motion
+        draft.frame_count = recipe.sheet.frame_count
+        draft.sheet_file = recipe.sheet.file
+        draft.source = "sheet_file" if recipe.sheet.file else "sheet"
+    elif recipe.video is not None:
         draft.motion = recipe.video.motion
         draft.frame_count = recipe.video.frame_count
         draft.duration = recipe.video.duration_s
@@ -188,6 +232,20 @@ def recipe_to_draft(project: Project, recipe: ClipRecipe) -> ClipDraft:
         draft.motion = "; ".join(f.prompt.strip().rstrip(".") for f in recipe.frames if f.prompt.strip())[:600]
         draft.frame_count = max(2, min(64, len(recipe.frames)))
     return draft
+
+
+def marked_preview(path: Path, width: int) -> bytes | None:
+    """The marked sheet scaled down for the result card, as PNG bytes."""
+    try:
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+    except Exception:  # display boundary: an unreadable sheet shows a note instead
+        return None
+    if image.width > width * 2:
+        image = image.resize((width * 2, max(1, round(image.height * width * 2 / image.width))), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
 
 
 def display_thumbnail(path: Path, size: int) -> bytes | None:
@@ -238,8 +296,33 @@ def route_description(settings: GenerationSettings) -> str:
     return f"{source.label}, {model}"
 
 
+def image_route_description(settings: GenerationSettings) -> str:
+    """Where sprite sheets (and character designs) are drawn."""
+    if settings.route is GenerationRoute.BROWSER:
+        window = "in a visible Chrome window" if settings.browser_visible else "in the background"
+        return f"Gemini website, {window}. Works on a free account."
+    model = settings.model or "no image model chosen"
+    return f"{settings.provider.label} API, {model}"
+
+
+def sheet_layout_text(count: int) -> str:
+    try:
+        columns, rows = sheet_layout(count)
+    except Exception:  # outside the sheet range
+        return f"A sheet holds {MIN_SHEET_FRAMES} to {MAX_SHEET_FRAMES} poses."
+    return f"Drawn as {columns} × {rows} on one image."
+
+
 def phase_for(message: str) -> str | None:
     """Which step a pipeline log line belongs to."""
+    if message.startswith(("Asking for the sprite sheet", "Reusing the sprite sheet", "Using the sheet")):
+        return "sheet"
+    if "drawing a new sheet" in message or "Asking for a new sheet" in message:
+        return "sheet"
+    if message.startswith(("Cutting the sheet", "Going back to sheet")):
+        return "cut"
+    if message.startswith("Cut ") and "from the sheet" in message:
+        return "frames"
     if message.startswith(("Asking for", "Reusing the video", "Using the video")):
         return "video"
     if message.startswith("Reading the video"):
@@ -260,9 +343,13 @@ class ClipJob:
     def __init__(self, project: Project, recipe: ClipRecipe) -> None:
         self.project_key = _project_key(project)
         self.recipe = recipe
-        self.total = recipe.video.frame_count if recipe.video else len(recipe.frames)
+        if recipe.sheet is not None:
+            self.total = recipe.sheet.frame_count
+        else:
+            self.total = recipe.video.frame_count if recipe.video else len(recipe.frames)
+        self.phases = SHEET_PHASES if recipe.sheet is not None else PHASES
         self.status = "Starting…"
-        self.phase = "video"
+        self.phase = self.phases[0][0]
         self.frames: dict[int, Path] = {}
         self.running = True
         self.result: pipeline_service.PipelineResult | None = None
@@ -393,7 +480,7 @@ class NewClipView:
             )
         header = page_header(
             "New clip",
-            "Describe the movement. Komaya makes a video of it, finds one clean cycle and cuts the frames.",
+            "Describe the movement. Komaya makes a video of it or draws it as a sprite sheet, then cuts the frames.",
             actions=[self.save_button, self.stop_button, self.generate_button],
         )
         main = ft.Column(
@@ -431,6 +518,9 @@ class NewClipView:
     def _build_movement_card(self, draft: ClipDraft) -> ft.Control:
         self.start_tile = ft.Container()
         self._fill_start_tile()
+        self.start_label = ft.Text(
+            "Drawn from" if draft.source in SHEET_SOURCES else "Starts from", size=11, color=COLORS.text_dim
+        )
         self.motion_field = styled_text_field(
             label="What does the character do?",
             value=draft.motion,
@@ -455,12 +545,18 @@ class NewClipView:
             options=SOURCE_CHOICES, selected=draft.source, on_change=self._on_source
         )
         self.frame_count_field = styled_text_field(
-            label="Frames to cut",
+            label="Poses in the sheet" if draft.source in SHEET_SOURCES else "Frames to cut",
             value=str(draft.frame_count),
             keyboard_type=ft.KeyboardType.NUMBER,
             on_change=self._on_number,
         )
         self.frame_count_field.width = 150
+        self.layout_text = ft.Text(
+            sheet_layout_text(draft.frame_count),
+            size=11,
+            color=COLORS.text_dim,
+            visible=draft.source == "sheet",
+        )
         self.duration_control = segmented_control(
             options=DURATION_CHOICES, selected=str(draft.duration), on_change=self._on_duration
         )
@@ -478,10 +574,7 @@ class NewClipView:
                     ft.Column(
                         spacing=6,
                         tight=True,
-                        controls=[
-                            self.start_tile,
-                            ft.Text("Starts from", size=11, color=COLORS.text_dim),
-                        ],
+                        controls=[self.start_tile, self.start_label],
                         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     ft.Column(controls=[self.motion_field, presets], spacing=10, expand=True),
@@ -495,10 +588,10 @@ class NewClipView:
                     ft.Column(
                         spacing=6,
                         tight=True,
-                        controls=[ft.Text("Where the video comes from", size=12, color=COLORS.text_muted), self.source_control],
+                        controls=[ft.Text("Where the frames come from", size=12, color=COLORS.text_muted), self.source_control],
                     ),
                     self.duration_group,
-                    self.frame_count_field,
+                    ft.Column(spacing=4, tight=True, controls=[self.frame_count_field, self.layout_text]),
                 ],
                 spacing=24,
                 vertical_alignment=ft.CrossAxisAlignment.END,
@@ -528,6 +621,22 @@ class NewClipView:
 
     def _fill_file_row(self) -> None:
         assert self.draft is not None
+        if self.draft.source == "sheet_file":
+            self.file_row.visible = True
+            name = Path(self.draft.sheet_file).name if self.draft.sheet_file else "No sheet chosen yet"
+            self.file_row.controls = [
+                ft.Icon(ft.Icons.GRID_VIEW_OUTLINED, size=16, color=COLORS.text_muted),
+                ft.Text(name, size=13, color=COLORS.text if self.draft.sheet_file else COLORS.text_dim),
+                secondary_button("Choose sheet", icon=ft.Icons.FOLDER_OPEN_OUTLINED, on_click=self._on_choose_sheet),
+                ft.Text(
+                    "Any sheet with the poses apart on a plain or transparent background, read left "
+                    "to right, top to bottom. Set the pose count to match.",
+                    size=11,
+                    color=COLORS.text_dim,
+                    expand=True,
+                ),
+            ]
+            return
         if self.draft.source != "file":
             self.file_row.visible = False
             return
@@ -622,18 +731,20 @@ class NewClipView:
             section(
                 "Character look",
                 self.references_row,
-                note="The first image is where the video starts. Change them on the Characters screen.",
+                note="The first image is where the video starts; a sheet is drawn from all of them. "
+                "Change them on the Characters screen.",
             ),
             section("Style", self.style_field),
             section(
                 "Background",
                 self.screen_control,
-                note="The flat color the video is made on, then removed. "
+                note="The flat color the video or sheet is made on, then removed. "
                 "Auto picks the one that clashes least with the character.",
             ),
             section(
-                "Video maker",
-                ft.Text(route_description(settings), size=12, color=COLORS.text_muted),
+                "Made with",
+                ft.Text(f"Videos: {route_description(settings)}", size=12, color=COLORS.text_muted),
+                ft.Text(f"Sheets: {image_route_description(settings)}", size=12, color=COLORS.text_muted),
                 ft.Row(
                     controls=[
                         compact_text_button(
@@ -726,7 +837,7 @@ class NewClipView:
             ("fps", self.fps_field, 1, 120),
             ("width", self.width_field, 8, 4096),
             ("height", self.height_field, 8, 4096),
-            ("frame_count", self.frame_count_field, 2, 64),
+            ("frame_count", self.frame_count_field, 2, MAX_SHEET_FRAMES if self.draft.source in SHEET_SOURCES else 64),
         ):
             try:
                 value = int((control.value or "").strip())
@@ -736,6 +847,7 @@ class NewClipView:
                 control.error = None
             except ValueError:
                 control.error = f"{low} to {high}"
+        self.layout_text.value = sheet_layout_text(self.draft.frame_count)
         self.app.page.update()
 
     def _on_loop(self, _event: object = None) -> None:
@@ -754,8 +866,12 @@ class NewClipView:
         assert self.draft is not None
         self.draft.source = segmented_value(self.source_control, "generate") or "generate"
         self.duration_group.visible = self.draft.source == "generate"
+        sheet = self.draft.source in SHEET_SOURCES
+        self.frame_count_field.label = "Poses in the sheet" if sheet else "Frames to cut"
+        self.start_label.value = "Drawn from" if sheet else "Starts from"
+        self.layout_text.visible = self.draft.source == "sheet"
         self._fill_file_row()
-        self.app.page.update()
+        self._on_number()
 
     async def _on_choose_video(self, _event: object = None) -> None:
         character = self._character()
@@ -781,6 +897,34 @@ class NewClipView:
         if self._disposed:
             return
         self.draft.video_file = relative
+        set_form_error(self.error_text, None)
+        self._fill_file_row()
+        self.app.page.update()
+
+    async def _on_choose_sheet(self, _event: object = None) -> None:
+        character = self._character()
+        if character is None or self.project is None or self.draft is None:
+            return
+        files = await self.app.pick_files(
+            dialog_title="Choose a sprite sheet of the character",
+            allowed_extensions=[ext.lstrip(".") for ext in SHEET_IMAGE_TYPES],
+        )
+        if not files:
+            return
+        paths = [Path(f.path) for f in files if f.path]
+        if not paths:
+            set_form_error(self.error_text, "That sheet has no file path. Choose it in the desktop app.")
+            self.app.page.update()
+            return
+        try:
+            relative = await asyncio.to_thread(recipe_service.import_sheet, self.project, character.id, paths[0])
+        except ProjectError as exc:
+            set_form_error(self.error_text, str(exc))
+            self.app.page.update()
+            return
+        if self._disposed:
+            return
+        self.draft.sheet_file = relative
         set_form_error(self.error_text, None)
         self._fill_file_row()
         self.app.page.update()
@@ -829,11 +973,13 @@ class NewClipView:
         if recipe is None:
             return
         settings = self.app.settings_store.settings.generation
-        generator = None
+        generator = video_generator = None
         try:
             recipe_service.save_recipe(self.project, recipe)
+            if recipe.sheet is not None and not recipe.sheet.file:
+                generator = make_generator(settings, self.app.settings_store.data_dir)
             if recipe.video is not None and not recipe.video.file:
-                generator = make_video_generator(settings, self.app.settings_store.data_dir)
+                video_generator = make_video_generator(settings, self.app.settings_store.data_dir)
         except (ProjectError, GenerationError) as exc:
             set_form_error(self.error_text, str(exc))
             self.app.page.update()
@@ -843,7 +989,9 @@ class NewClipView:
         job.listen(self._job_listener)
         self._sync_from_job()
         self.app.page.update()
-        self.app.page.run_task(_run_job, self.app, self.project, job, generator, settings.max_attempts)
+        self.app.page.run_task(
+            _run_job, self.app, self.project, job, generator, video_generator, settings.max_attempts
+        )
 
     def _on_stop(self, _event: object = None) -> None:
         if _JOB is not None and _JOB.running:
@@ -868,10 +1016,10 @@ class NewClipView:
         self.app.page.update()
 
     def _phase_pills(self, job: ClipJob) -> list[ft.Control]:
-        order = [key for key, _ in PHASES]
+        order = [key for key, _ in job.phases]
         current = order.index(job.phase) if job.phase in order else 0
         pills: list[ft.Control] = []
-        for position, (key, label) in enumerate(PHASES):
+        for position, (key, label) in enumerate(job.phases):
             done = position < current or (not job.running and job.error is None and job.result is not None)
             active = position == current and job.running
             color = COLORS.success if done else COLORS.accent if active else COLORS.text_dim
@@ -883,7 +1031,7 @@ class NewClipView:
                     controls=[ft.Icon(icon, size=14, color=color), ft.Text(label, size=12, color=color)],
                 )
             )
-            if position < len(PHASES) - 1:
+            if position < len(job.phases) - 1:
                 pills.append(ft.Container(width=18, height=1, bgcolor=COLORS.border))
         return pills
 
@@ -897,7 +1045,7 @@ class NewClipView:
         if job is not None and busy:
             self.phase_row.controls = self._phase_pills(job)
             self.status_text.value = job.status
-            self.progress.value = None if job.phase in ("video", "cycle") else min(1.0, len(job.frames) / max(1, job.total))
+            self.progress.value = None if job.phase in WAITING_PHASES else min(1.0, len(job.frames) / max(1, job.total))
         self.result_card.visible = False
         if job is not None and not job.running:
             self.result_card.content = self._result_card(job)
@@ -943,6 +1091,8 @@ class NewClipView:
                 ],
             )
         ]
+        if result.sheet is not None:
+            controls += self._sheet_section(result.sheet)
         cut = result.video
         if cut is not None:
             controls += [
@@ -976,6 +1126,32 @@ class NewClipView:
         controls.append(ft.Row(controls=tiles, spacing=8, scroll=ft.ScrollMode.AUTO))
         return self._card(*controls, spacing=12)
 
+    def _sheet_section(self, sheet: SheetInfo) -> list[ft.Control]:
+        """The sheet with every cut boxed and numbered, plus ways to open it."""
+        picture: ft.Control
+        data = marked_preview(sheet.marked or sheet.path, REEL_WIDTH)
+        if data is not None:
+            picture = stage(
+                ft.Image(src=data, fit=ft.BoxFit.CONTAIN, width=REEL_WIDTH),
+                width=REEL_WIDTH + 12,
+                radius=10,
+                padding=6,
+            )
+        else:
+            picture = ft.Text("The marked sheet could not be shown.", size=12, color=COLORS.text_dim)
+        return [
+            ft.Divider(height=1, color=COLORS.border),
+            ft.Text(sheet.describe(), size=13, color=COLORS.text_muted),
+            picture,
+            ft.Row(
+                spacing=8,
+                controls=[
+                    secondary_button("Open the sheet", icon=ft.Icons.IMAGE_OUTLINED, on_click=partial(self._open_file, sheet.path)),
+                    ghost_button("Show in folder", icon=ft.Icons.FOLDER_OUTLINED, on_click=partial(self._open_file, sheet.path.parent)),
+                ],
+            ),
+        ]
+
     def _open_file(self, path: Path, _event: object = None) -> None:
         try:
             open_path(path)
@@ -992,7 +1168,9 @@ class NewClipView:
             _JOB.unlisten(self._job_listener)
 
 
-async def _run_job(app: "FactoryApp", project: Project, job: ClipJob, video_generator, attempts: int) -> None:
+async def _run_job(
+    app: "FactoryApp", project: Project, job: ClipJob, generator, video_generator, attempts: int
+) -> None:
     def log(message: str) -> None:
         job.status = message
         phase = phase_for(message)
@@ -1011,7 +1189,7 @@ async def _run_job(app: "FactoryApp", project: Project, job: ClipJob, video_gene
             project,
             job.recipe,
             Path(project.directory),
-            None,
+            generator,
             video_generator=video_generator,
             attempts=attempts,
             export=False,
@@ -1038,4 +1216,12 @@ async def _run_job(app: "FactoryApp", project: Project, job: ClipJob, video_gene
         app.show_snack(f"{job.recipe.animation} is ready to review", kind="success")
 
 
-__all__ = ["NewClipView", "cut_reel", "draft_to_recipe", "phase_for", "recipe_to_draft"]
+__all__ = [
+    "NewClipView",
+    "cut_reel",
+    "draft_to_recipe",
+    "image_route_description",
+    "phase_for",
+    "recipe_to_draft",
+    "sheet_layout_text",
+]

@@ -7,6 +7,18 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Clips from a sprite sheet** (New clip, Draw a sheet): the image route
+  that designs characters draws every pose of the movement in one sheet
+  (8 poses as 4 × 2, up to 16), with the character's reference images
+  attached. Komaya cuts it from the drawing, not a fixed grid: loose bits
+  join their pose, specks are dropped, touching poses are split at the
+  emptiest gap, and a sheet with the wrong number of poses is drawn again
+  instead of guessed. A sheet with flagged frames is redrawn and the best
+  sheet is kept. `sheet.png`, a numbered `sheet_cut.png` and
+  `sheet_cut.json` are kept next to the frames, and the result shows the
+  marked sheet. **My sheet** cuts your own sheet (png, jpg or webp, plain or
+  transparent background). Recipes gain a `sheet` block; `komaya build`
+  runs it.
 - **Headroom above the character**: clips from New clip and `komaya build`,
   and new animations, keep a top margin (4% of the frame height, at least
   2 px) so a jump or raised arm no longer touches the top edge. Existing

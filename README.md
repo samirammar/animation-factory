@@ -413,12 +413,20 @@ Open **New clip** in the sidebar, pick a character, describe the movement (or
 press a quick start such as **Run**) and press **Make clip**. Komaya makes a
 video of the character doing it, finds one clean cycle, cuts the frames,
 cleans and checks them, then opens the clip for review. The video is kept
-next to the frames. You can also give it your own video with **Use my video**.
+next to the frames. You can also give it your own video with **My video**.
+
+Or choose **Draw a sheet**: Komaya asks the same image setup that designs
+characters for every pose of the movement in one sprite sheet, cuts the poses
+apart (loose swords join their pose, touching poses are split at the gap),
+and keeps the sheet and a marked copy showing every cut. Drawing all poses in
+one image keeps the character the same from frame to frame, and it works on a
+free Gemini account. **My sheet** cuts a sheet you already have.
 
 Pick where videos are made in **Settings**, **Make clip videos with**: the
 Gemini website (needs a Google AI plan), the Veo API, any fal.ai model such as
-Kling 4.5, or a tool on any MCP server. The model is your choice. Character
-drawings work on a free account.
+Kling 4.5, or a tool on any MCP server. The model is your choice. Sheets and
+character drawings use **Draw characters and frames with** and work on a free
+account.
 
 The same clip can be rebuilt from the terminal:
 `uv run komaya build RECIPE.json --project DIR`. See

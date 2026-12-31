@@ -3,8 +3,8 @@
 The New clip screen saves each recipe as
 ``recipes/<character>/<animation>.json`` with paths relative to the project
 folder, so the same file can be rebuilt later from the app or with
-``komaya build``. Pose guides are copied into the character's source folder;
-originals are never touched.
+``komaya build``. Pose guides, videos and sprite sheets are copied into the
+character's source folder; originals are never touched.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ..processing.image_loader import ImageLoadError, inspect_image
+from ..processing.sheet_cutter import SHEET_IMAGE_TYPES
 from ..utils.files import atomic_write_json, slugify, unique_path
 from .character_service import get_character
 from .constants import SOURCES_DIR
@@ -111,10 +112,32 @@ def import_video(project: Project, character_id: str, source: str | Path) -> str
     return destination.relative_to(project_dir).as_posix()
 
 
+def import_sheet(project: Project, character_id: str, source: str | Path) -> str:
+    """Copy a sprite sheet image into the character's folder; returns its project-relative path."""
+    project_dir = _project_dir(project).resolve()
+    character = get_character(project, character_id)
+    path = Path(source).expanduser()
+    if path.suffix.lower() not in SHEET_IMAGE_TYPES:
+        raise ProjectValidationError("Choose a .png, .jpg, .jpeg or .webp sprite sheet.")
+    try:
+        inspect_image(path)
+    except ImageLoadError as exc:
+        raise ProjectValidationError(str(exc)) from exc
+    folder = project_dir / SOURCES_DIR / "characters" / character.id / "sheets"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = unique_path(folder, path.name)
+        shutil.copy2(path, destination)
+    except OSError as exc:
+        raise ProjectStorageError(f"Could not copy the sheet: {exc}") from exc
+    return destination.relative_to(project_dir).as_posix()
+
+
 __all__ = [
     "RECIPES_DIR",
     "SavedRecipe",
     "import_pose_guide",
+    "import_sheet",
     "import_video",
     "list_recipes",
     "recipe_path",

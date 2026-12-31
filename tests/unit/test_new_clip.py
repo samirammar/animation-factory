@@ -14,9 +14,11 @@ from animation_factory.features.new_clip.view import (
     ClipDraft,
     draft_for,
     draft_to_recipe,
+    image_route_description,
     phase_for,
     recipe_to_draft,
     route_description,
+    sheet_layout_text,
 )
 
 
@@ -164,3 +166,57 @@ def test_a_new_draft_starts_from_the_project_and_character(project) -> None:
     assert draft.fps == 18
     assert draft.style == "flat cartoon"
     assert draft.character_id == project.characters[0].id
+
+
+# ----------------------------------------------------------- sprite sheets
+
+
+def test_a_sheet_draft_becomes_a_sheet_recipe(project) -> None:
+    recipe = draft_to_recipe(project, _draft(project, source="sheet", frame_count=6))
+    assert recipe.video is None and recipe.sheet is not None
+    assert (recipe.sheet.motion, recipe.sheet.frame_count, recipe.sheet.file) == ("running at full speed", 6, None)
+    assert recipe.references == project.characters[0].reference_images
+
+
+def test_sheet_drafts_explain_their_limits(project) -> None:
+    with pytest.raises(ValueError, match="2 to 16 poses; make a video for longer clips"):
+        draft_to_recipe(project, _draft(project, source="sheet", frame_count=24))
+    with pytest.raises(ValueError, match="Choose the sprite sheet"):
+        draft_to_recipe(project, _draft(project, source="sheet_file"))
+    character_service.add_character(project, name="Nobody")
+    bare = _draft(project, source="sheet", character_id=project.characters[1].id)
+    with pytest.raises(ValueError, match="The sheet is drawn from it"):
+        draft_to_recipe(project, bare)
+
+
+def test_your_own_sheet_is_copied_in_and_needs_no_motion(project, tmp_path: Path) -> None:
+    source = tmp_path / "mine.png"
+    Image.new("RGB", (64, 32), (0, 255, 0)).save(source)
+    relative = recipe_service.import_sheet(project, project.characters[0].id, source)
+    assert relative.endswith("sheets/mine.png") and (Path(project.directory) / relative).is_file()
+    recipe = draft_to_recipe(project, _draft(project, source="sheet_file", sheet_file=relative, motion=""))
+    assert recipe.sheet is not None and recipe.sheet.file == relative
+
+
+def test_a_saved_sheet_recipe_loads_back_into_the_same_draft(project) -> None:
+    draft = _draft(project, source="sheet", frame_count=12, fps=10)
+    back = recipe_to_draft(project, draft_to_recipe(project, draft))
+    assert (back.source, back.frame_count, back.motion, back.fps) == ("sheet", 12, draft.motion, 10)
+
+
+def test_sheet_log_lines_move_the_step_tracker() -> None:
+    assert phase_for("Asking for the sprite sheet (8 poses, 4 × 2)…") == "sheet"
+    assert phase_for("Reusing the sprite sheet drawn earlier.") == "sheet"
+    assert phase_for("Cutting the sheet into its poses…") == "cut"
+    assert phase_for("Cut 8 frames from the sheet: each pose stood apart.") == "frames"
+    assert phase_for("2 frames were flagged; drawing a new sheet and keeping the better one…") == "sheet"
+    assert phase_for("Processing and checking (round 1)…") == "check"
+
+
+def test_sheet_maker_and_layout_are_described_plainly() -> None:
+    browser = GenerationSettings()
+    assert image_route_description(browser).startswith("Gemini website") and "free account" in image_route_description(browser)
+    api = GenerationSettings(route=GenerationRoute.API, model="gemini-2.5-flash-image")
+    assert image_route_description(api) == "Gemini API, gemini-2.5-flash-image"
+    assert sheet_layout_text(8) == "Drawn as 4 × 2 on one image."
+    assert "2 to 16" in sheet_layout_text(30)

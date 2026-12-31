@@ -31,7 +31,9 @@ def build_command(argv: list[str]) -> int:
         description=(
             "Make, process, check and export one animation clip from a recipe. Video recipes "
             "cut their frames from a video (made with the route chosen in Settings, or the "
-            "recipe's own file); frame recipes draw each frame. Never approves the result."
+            "recipe's own file); sheet recipes cut them from a sprite sheet drawn by the image "
+            "route (or the recipe's own sheet); frame recipes draw each frame. Never approves "
+            "the result."
         ),
     )
     parser.add_argument("recipe", help="clip recipe (.json)")
@@ -39,7 +41,7 @@ def build_command(argv: list[str]) -> int:
         "--project", required=True,
         help="project folder; created (with the recipe's character) if it does not exist",
     )
-    parser.add_argument("--no-generate", action="store_true", help="only use frames or a video already on disk")
+    parser.add_argument("--no-generate", action="store_true", help="only use frames, a video or a sheet already on disk")
     parser.add_argument("--regenerate", action="store_true", help="generate every frame again")
     parser.add_argument("--no-export", action="store_true", help="stop after the quality check")
     args = parser.parse_args(argv)
@@ -66,7 +68,10 @@ def build_command(argv: list[str]) -> int:
         generation = store.settings.generation
         generator = video_generator = None
         if not args.no_generate:
-            if recipe.video is None:
+            if recipe.sheet is not None:
+                if not recipe.sheet.file:
+                    generator = make_generator(generation, store.data_dir)
+            elif recipe.video is None:
                 generator = make_generator(generation, store.data_dir)
             elif not recipe.video.file:
                 video_generator = make_video_generator(generation, store.data_dir)

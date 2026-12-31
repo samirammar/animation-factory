@@ -341,7 +341,7 @@ def test_a_video_needs_a_reference_image_to_start_from(manager, tmp_path: Path) 
 
 
 def test_video_recipes_are_checked() -> None:
-    with pytest.raises(ValidationError, match="video or at least one frame"):
+    with pytest.raises(ValidationError, match="a sprite sheet or at least one frame"):
         pipeline_service.ClipRecipe(character="A", animation="Run")
     with pytest.raises(ValidationError, match="motion description or a video file"):
         pipeline_service.VideoRecipe()
@@ -367,3 +367,166 @@ def test_video_prompt_reads_naturally(tmp_path: Path) -> None:
     assert "magenta #FF00FF" in prompt and "Crisp outlines." in prompt
     once = pipeline_service.video_prompt(recipe.model_copy(update={"loop": False}), "#00FF00")
     assert "whole movement once" in once and "treadmill" not in once
+
+
+# ----------------------------------------------------------- sprite sheets
+
+from test_sheet_cutter import _sheet  # noqa: E402
+
+
+def _png(image: Image.Image) -> bytes:
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+class FakeSheetGenerator:
+    """Hands out the given sheets in turn and records every request."""
+
+    def __init__(self, *sheets: Image.Image) -> None:
+        self.sheets = list(sheets)
+        self.requests: list = []
+
+    def generate(self, request) -> bytes:
+        self.requests.append(request)
+        return _png(self.sheets[min(len(self.requests), len(self.sheets)) - 1])
+
+
+def _sheet_recipe(tmp_path: Path, **sheet) -> pipeline_service.ClipRecipe:
+    ref = Image.new("RGBA", (120, 240), (0, 0, 0, 0))
+    ImageDraw.Draw(ref).rectangle((40, 20, 80, 230), fill=(150, 90, 60, 255))
+    ref.save(tmp_path / "ref.png")
+    return pipeline_service.ClipRecipe(
+        character="Tock",
+        animation="Run",
+        fps=12,
+        frame_width=64,
+        frame_height=64,
+        screen_color="#00FF00",
+        references=["ref.png"],
+        sheet=pipeline_service.SheetRecipe(motion="running at full speed", **sheet),
+    )
+
+
+def test_a_sheet_clip_draws_one_sheet_cuts_it_and_keeps_it(manager, tmp_path: Path) -> None:
+    recipe = _sheet_recipe(tmp_path)
+    project = _project(manager, tmp_path)
+    generator = FakeSheetGenerator(_sheet())
+    lines: list[str] = []
+    ready: list[int] = []
+    result = pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, generator, attempts=3, export=False,
+        log=lines.append, on_frame=lambda i, _p: ready.append(i),
+    )
+    assert len(generator.requests) == 1
+    request = generator.requests[0]
+    assert "4 columns and 2 rows" in request.prompt and "#00FF00" in request.prompt
+    assert request.images == (tmp_path / "ref.png",)
+    folder = pipeline_service.generated_dir(project, recipe)
+    for name in ("sheet.png", "sheet_cut.png", "sheet_cut.json"):
+        assert (folder / name).is_file()
+    assert len(result.frames) == 8 and all(p.is_file() for p in result.frames)
+    assert ready == list(range(8))
+    info = json.loads((folder / "sheet_cut.json").read_text())
+    assert info["layout"] == {"columns": 4, "rows": 2} and len(info["regions"]) == 8
+    assert info["background"]["mode"] == "screen"
+    assert result.sheet is not None and result.sheet.origin == "generated" and result.sheet.tries == 1
+    assert result.generated == 8
+    animation = project.characters[0].animations[0]
+    assert len(animation.frames) == 8 and animation.processing.background.color == "#00FF00"
+    assert any(line.startswith("Cut 8 frames from the sheet") for line in lines)
+    assert "sprite sheet" in result.summary()
+
+
+def test_a_sheet_with_the_wrong_pose_count_is_drawn_again(manager, tmp_path: Path) -> None:
+    recipe = _sheet_recipe(tmp_path)
+    project = _project(manager, tmp_path)
+    generator = FakeSheetGenerator(_sheet(skip=3), _sheet())
+    lines: list[str] = []
+    result = pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, generator, attempts=3, export=False, log=lines.append
+    )
+    assert len(generator.requests) == 2
+    assert any("shows 7 poses, but 8 were asked for" in line and "new sheet" in line for line in lines)
+    folder = pipeline_service.generated_dir(project, recipe)
+    assert (folder / "sheet.try1.png").is_file()  # the first sheet is kept for a look
+    assert result.sheet is not None and result.sheet.tries == 2 and result.sheet.kept == 2
+
+
+def test_the_sheet_with_fewer_problems_is_kept(manager, tmp_path: Path, monkeypatch) -> None:
+    recipe = _sheet_recipe(tmp_path)
+    project = _project(manager, tmp_path)
+    first, second = _sheet(), _sheet(sword_gap=10)
+    generator = FakeSheetGenerator(first, second)
+    flags = iter([[0], [0, 1], [0]])  # sheet 1, sheet 2, sheet 1 again
+    monkeypatch.setattr(pipeline_service, "_flagged", lambda _recipe, _report: next(flags))
+    lines: list[str] = []
+    result = pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, generator, attempts=2, export=False, log=lines.append
+    )
+    assert len(generator.requests) == 2
+    assert "Going back to sheet 1: it had fewer problems." in lines
+    folder = pipeline_service.generated_dir(project, recipe)
+    assert (folder / "sheet.png").read_bytes() == _png(first)
+    assert not (folder / "sheet.best.png").exists()
+    assert result.sheet is not None and (result.sheet.tries, result.sheet.kept) == (2, 1)
+    assert result.unresolved_frames == [0]
+    assert "used sheet 1" in result.sheet.describe()
+
+
+def test_a_sheet_reruns_from_disk_without_drawing(manager, tmp_path: Path) -> None:
+    recipe = _sheet_recipe(tmp_path)
+    project = _project(manager, tmp_path)
+    pipeline_service.run_pipeline(
+        manager, project, recipe, tmp_path, FakeSheetGenerator(_sheet()), export=False
+    )
+    result = pipeline_service.run_pipeline(manager, project, recipe, tmp_path, None, export=False)
+    assert result.sheet is not None and result.sheet.origin == "earlier"
+    assert len(result.frames) == 8
+
+
+def test_your_own_sheet_is_cut_without_any_model(manager, tmp_path: Path) -> None:
+    _sheet(6, 3, background=(0, 0, 0, 0), mode="RGBA").save(tmp_path / "mine.png")
+    recipe = _sheet_recipe(tmp_path, file="mine.png", frame_count=6)
+    project = _project(manager, tmp_path)
+    result = pipeline_service.run_pipeline(manager, project, recipe, tmp_path, None, export=False)
+    assert result.sheet is not None and result.sheet.origin == "file"
+    assert len(result.frames) == 6
+    animation = project.characters[0].animations[0]
+    assert animation.processing.background.mode.value == "none"
+
+
+def test_your_own_sheet_with_a_different_count_explains_what_to_change(manager, tmp_path: Path) -> None:
+    _sheet(6, 3).save(tmp_path / "mine.png")
+    recipe = _sheet_recipe(tmp_path, file="mine.png", frame_count=8)
+    project = _project(manager, tmp_path)
+    with pytest.raises(GenerationError, match="shows 6 poses, but 8.*Set the frame count"):
+        pipeline_service.run_pipeline(manager, project, recipe, tmp_path, None, export=False)
+
+
+def test_sheet_recipes_are_checked(tmp_path: Path) -> None:
+    sheet = pipeline_service.SheetRecipe(motion="running")
+    video = pipeline_service.VideoRecipe(motion="running")
+    with pytest.raises(ValidationError, match="cannot also have a video"):
+        pipeline_service.ClipRecipe(character="A", animation="Run", sheet=sheet, video=video)
+    with pytest.raises(ValidationError):
+        pipeline_service.SheetRecipe(motion="running", frame_count=17)
+    with pytest.raises(ValidationError, match="png"):
+        pipeline_service.SheetRecipe(file="sheet.gif")
+    with pytest.raises(ValidationError, match="motion description or a sheet image"):
+        pipeline_service.SheetRecipe()
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"character": "A", "animation": "Run", "sheet": {"file": "gone.png"}}))
+    with pytest.raises(ProjectValidationError, match="gone.png"):
+        pipeline_service.load_recipe(path)
+
+
+def test_sheet_prompt_names_the_layout_the_cycle_and_the_screen(tmp_path: Path) -> None:
+    recipe = _sheet_recipe(tmp_path, frame_count=7)
+    prompt = pipeline_service.sheet_prompt(recipe, "#FF00FF")
+    assert "7 animation frames" in prompt
+    assert "4 columns and 2 rows" in prompt and "leave the last cell empty" in prompt
+    assert "leads smoothly back into the first" in prompt
+    assert "magenta #FF00FF" in prompt
+    once = recipe.model_copy(update={"loop": False})
+    assert "from start to finish" in pipeline_service.sheet_prompt(once, "#00FF00")

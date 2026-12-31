@@ -4,10 +4,13 @@ Most people use the **New clip** screen, which writes the recipe for you and
 saves it in the project's `recipes/` folder. This page covers the recipe file
 and the `komaya build` command, for automation or batch runs.
 
-`komaya build` takes one clip from a video or from prompts to Godot-ready
-files. Video is the default on the New clip screen: one continuous video
-moves more naturally than frames drawn one by one, and the frames match each
-other because they come from the same shot.
+`komaya build` takes one clip from a video, a sprite sheet or prompts to
+Godot-ready files. Video is the default on the New clip screen: one
+continuous video moves more naturally than frames drawn one by one, and the
+frames match each other because they come from the same shot. A sprite sheet
+gets the same match a different way: every pose is drawn together in one
+image, by the same image setup that designs characters, which works on a free
+Gemini account.
 
 ## From a video
 
@@ -60,6 +63,41 @@ Komaya keeps the video next to the frames, in
 | `start_frame.png` | The image the video was asked to start from. |
 | `cut.json` | Where the cycle starts, how long it is, which video frames were used and how well the cycle closes. |
 | `frame_0001.png`… | The cut frames. |
+
+## From a sprite sheet
+
+1. **Sheet.** Komaya asks the image route from Settings, **Draw characters
+   and frames with** (the Gemini website in Chrome, or an image API), for one
+   image with every pose of the movement in a grid on a flat screen colour.
+   The character's reference images are attached. The grid has no empty
+   cells when it can and is at most 5 wide: 8 poses are 4 × 2, 6 are 3 × 2,
+   12 are 4 × 3. It can also use a sheet you give it.
+2. **Cut.** Image models rarely draw a neat grid, so Komaya cuts from the
+   drawing, not from the grid. Every figure-sized shape is one pose, loose
+   bits (a sword, dust) join the pose next to them, and specks far from every
+   pose are left out. When poses touch, each row is split at the emptiest
+   columns near where the cuts should be. A cut that would go through a body
+   means the sheet has the wrong number of poses: Komaya says how many it saw
+   and asks for a new sheet instead of guessing.
+3. **Frames.** Each pose is cropped on the sheet's own backdrop and
+   processed like any other frame: keyed, scaled together, feet aligned.
+4. **Check.** If a frame is flagged, Komaya draws a new sheet, up to
+   *attempts per frame* sheets, and keeps the sheet with the fewest problems.
+
+Komaya keeps the sheet next to the frames, in
+`working/generated/<character>/<animation>/`:
+
+| File | What it is |
+| --- | --- |
+| `sheet.png` | The sheet the frames were cut from. Running the build again reuses it. |
+| `sheet_cut.png` | The same sheet with every cut boxed and numbered. |
+| `sheet_cut.json` | The grid asked for, how the sheet was cut, every pose's box and the backdrop. |
+| `sheet.try1.png`… | Earlier sheets from the same run, kept for a look. |
+| `frame_0001.png`… | The cut frames. |
+
+Your own sheet works the same way (**My sheet** on New clip, or `file` in the
+recipe): poses read left to right, top to bottom, on a plain or transparent
+background, with the pose count set to match.
 
 ## From prompts
 
@@ -119,6 +157,30 @@ A video recipe has a `video` block instead of `frames`:
 | `duration_s` | 8 | Video length to ask for: 4, 6 or 8 seconds. |
 | `file` | none | Use this video (mp4, mov, m4v or webm) instead of making one. Any flat backdrop works. |
 | `start_image` | first reference | The image the video starts from. |
+
+A sprite sheet recipe has a `sheet` block instead:
+
+```json
+{
+  "version": 1,
+  "character": "Tock",
+  "animation": "Run",
+  "fps": 18,
+  "references": ["refs/tock.png"],
+  "sheet": {
+    "motion": "running at full speed, knees driving up, arms pumping",
+    "frame_count": 8
+  }
+}
+```
+
+| `sheet` field | Default | Meaning |
+| --- | --- | --- |
+| `motion` | required unless `file` | What the character does. |
+| `frame_count` | 8 | Poses on the sheet, 2 to 16. Make a video for longer clips. |
+| `file` | none | Use this sheet (png, jpg, jpeg or webp) instead of drawing one. |
+
+A recipe has one of `video`, `sheet` or `frames`.
 
 A frame recipe lists the frames:
 

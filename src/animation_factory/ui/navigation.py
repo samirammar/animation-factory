@@ -48,6 +48,15 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         available=True,
     ),
     NavSection(
+        id="new_map",
+        label="New map",
+        icon=ft.Icons.LANDSCAPE_OUTLINED,
+        selected_icon=ft.Icons.LANDSCAPE,
+        description="Describe a place and make its building blocks for Godot.",
+        milestone="Generation",
+        available=True,
+    ),
+    NavSection(
         id="animation_studio",
         label="Animation Studio",
         icon=ft.Icons.MOVIE_OUTLINED,

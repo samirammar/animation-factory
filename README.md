@@ -432,6 +432,23 @@ The same clip can be rebuilt from the terminal:
 `uv run komaya build RECIPE.json --project DIR`. See
 [docs/recipes.md](docs/recipes.md) for the recipe format.
 
+## Make building blocks for a level
+
+Open **New map** (under **World** in the sidebar), describe the place (or
+press a quick start such as **Temple**) and press **Make blocks**. Komaya asks
+the image setup that designs characters for one picture with a square ground
+block and a floating platform, in the chosen character's style. It cuts the
+block into 9 pieces (corners, edges, middle) and the platform into 3, blends
+the edges of the pieces that repeat so a row of them shows no seam, and draws
+again if the picture can't be cut. The result card shows a small sample level
+built from the blocks.
+
+The Godot files land in `exports/tilesets/<map>/`: one image with all blocks,
+a TileSet (`<map>.tres`) where the blocks are already solid and platforms can
+be jumped through from below, and `sample_level.tscn`. Copy the `tilesets`
+folder into your Godot project's main folder. **My drawing** cuts your own
+picture of a block and a platform. See [docs/maps.md](docs/maps.md).
+
 ## Data layout
 
 ### Application data

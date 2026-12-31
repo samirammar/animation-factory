@@ -7,6 +7,16 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **New map: building blocks for a level** (sidebar, World). Describe a place
+  and the image route draws one square ground block and one floating
+  platform, in a chosen character's style. Komaya cuts them into 12 tiles
+  (9 from the block, 3 from the platform), blends the edges of repeating
+  pieces so rows and columns show no seam, and draws again when a picture
+  can't be cut. It writes a Godot 4 TileSet with collision (solid blocks,
+  one-way platforms) plus a sample level scene to `exports/tilesets/<map>/`,
+  and keeps the drawing, a marked copy and each tile under
+  `working/maps/<map>/`. **My drawing** cuts your own picture. Recipes are
+  saved in `maps/<map>.json`.
 - **Clips from a sprite sheet** (New clip, Draw a sheet): the image route
   that designs characters draws every pose of the movement in one sheet
   (8 poses as 4 × 2, up to 16), with the character's reference images

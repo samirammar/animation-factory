@@ -22,6 +22,7 @@ from ..features.frame_editor.view import FrameEditorView
 from ..features.frame_import.dialog import FrameImportDialog
 from ..features.godot_export.view import GodotExportView
 from ..features.new_clip.view import NewClipView
+from ..features.new_map.view import NewMapView
 from ..features.preview.state import PreviewPreferences
 from ..features.preview.view import AnimationStudioView
 from ..features.processing.batch_dialog import BatchProcessDialog
@@ -169,6 +170,10 @@ class FactoryApp:
             return build_characters_view(self)
         if self.selected_section_id == "new_clip":
             view = NewClipView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
+        if self.selected_section_id == "new_map":
+            view = NewMapView(self)
             self._view_cleanup = view.dispose
             return view.build()
         if self.selected_section_id == "animation_studio":
@@ -321,6 +326,7 @@ class FactoryApp:
             pipeline.append(nav_item(sections[section_id], rail))
         extras_top = [nav_item(sections["dashboard"])] if "dashboard" in sections else []
         extras_bottom = [nav_item(sections["settings"])] if "settings" in sections else []
+        world = [nav_item(sections["new_map"])] if "new_map" in sections else []
 
         footer = ft.Row(
             controls=[
@@ -349,6 +355,12 @@ class FactoryApp:
                         padding=ft.Padding.only(left=12, top=12, bottom=2),
                     ),
                     ft.Column(controls=pipeline, spacing=0, tight=True),
+                    ft.Container(
+                        content=ft.Text("World", size=12, color=COLORS.text_dim),
+                        padding=ft.Padding.only(left=12, top=12, bottom=2),
+                        visible=bool(world),
+                    ),
+                    *world,
                     ft.Container(expand=True),
                     *extras_bottom,
                     ft.Container(

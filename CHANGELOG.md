@@ -99,6 +99,9 @@ This project follows semantic versioning once public releases begin.
 
 ### Fixed
 
+- **Animation Studio sidebar**: the frame-rate slider no longer puts an invisible
+  full-window layer over the app, which took clicks meant for the sidebar
+  in test tools and screen readers.
 - `komaya build` now rebuilds recipes saved by the New clip screen, whose
   paths start from the project folder.
 - The Quality Control verdict panel drew square, clipped corners (Flutter

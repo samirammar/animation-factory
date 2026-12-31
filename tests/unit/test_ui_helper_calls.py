@@ -51,3 +51,19 @@ def test_helper_keywords_exist(path: Path, node: ast.Call, name: str) -> None:
         if keyword.arg is None:
             continue
         assert keyword.arg in params, f"{name}() has no '{keyword.arg}' argument"
+
+
+def test_no_material_slider():
+    """``ft.Slider`` adds a full-window layer above the app that takes clicks
+    meant for the sidebar (seen in the browser build). Use ``ft.CupertinoSlider``."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "Slider"
+            ):
+                found.append(f"{path.relative_to(SRC)}:{node.lineno}")
+    assert not found, f"ft.Slider used at {found}; use ft.CupertinoSlider"

@@ -484,15 +484,19 @@ class AnimationStudioView:
         self._fps_label = ft.Text(
             f"{prefs.fps}", size=30, weight=ft.FontWeight.W_300, color=COLORS.text
         )
-        self.fps_slider = ft.Slider(
+        # CupertinoSlider, not ft.Slider: the Material slider puts a
+        # full-window layer above the app (for its value bubble) that takes
+        # clicks meant for the sidebar in browsers, test tools and screen
+        # readers. The big readout above already shows the value.
+        self.fps_slider = ft.CupertinoSlider(
             min=1,
             max=120,
             divisions=119,
             value=float(prefs.fps),
-            label="{value} fps",
             active_color=COLORS.accent,
-            inactive_color=COLORS.border_strong,
+            thumb_color=COLORS.text,
             on_change=self._on_fps_slider,
+            expand=True,
         )
         presets = list(FPS_PRESETS)
         if self.animation.fps not in presets:
@@ -784,7 +788,7 @@ class AnimationStudioView:
                             vertical_alignment=ft.CrossAxisAlignment.END,
                         ),
                         ft.Row(controls=list(self._fps_presets.values()), spacing=6, wrap=False),
-                        ft.Container(content=self.fps_slider, margin=ft.Margin.only(left=-12, right=-12)),
+                        ft.Row(controls=[self.fps_slider]),
                     ),
                     section("Speed", ft.Row(controls=[self.speed_dropdown])),
                     spacer,
@@ -1502,7 +1506,7 @@ class AnimationStudioView:
                     return
                 self._store_render_locked(key, data)
 
-    def _on_fps_slider(self, event: ft.Event[ft.Slider]) -> None:
+    def _on_fps_slider(self, event: ft.Event[ft.CupertinoSlider]) -> None:
         if self.prefs is None:
             return
         value = int(round(float(event.control.value)))

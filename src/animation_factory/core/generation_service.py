@@ -78,6 +78,17 @@ class GenerationError(RuntimeError):
     """A generation request failed; the message is safe to show to the user."""
 
 
+class GenerationBlocked(GenerationError):
+    """The drawing site wants a person to act first; trying again at once will not help."""
+
+
+GOOGLE_CHECK = (
+    "Google is showing its \"unusual traffic\" check instead of Gemini, after many drawings in a row. "
+    "Open Settings, Image generation, Open browser to sign in, and complete the check yourself "
+    "(or wait an hour or so). Then press the button again: everything made so far is kept."
+)
+
+
 @dataclass(frozen=True)
 class GenerationRequest:
     prompt: str
@@ -574,6 +585,8 @@ class _GeminiBrowser:
         try:
             page.locator(_GEMINI_TEXTBOX).wait_for(timeout=30_000)
         except Exception as exc:
+            if "google.com/sorry" in (page.url or ""):
+                raise GenerationBlocked(GOOGLE_CHECK) from exc
             raise GenerationError(
                 "Gemini's prompt box did not appear. Sign in first from "
                 "Settings, Image generation, Open browser to sign in."
@@ -662,6 +675,24 @@ class _GeminiBrowser:
         process.wait()
 
 
+WINDOW_CLOSED = (
+    "The Gemini window closed before the answer came back. Leave the Chrome window "
+    "Komaya opens alone until it closes by itself."
+)
+
+
+def _window_closed(exc: BaseException) -> bool:
+    """True for Playwright's error when the page, context or browser went away."""
+    return type(exc).__name__ in {"TargetClosedError"} or "has been closed" in str(exc)
+
+
+def _close_quietly(context) -> None:
+    try:
+        context.close()
+    except Exception:  # noqa: BLE001 - already closed by the user or by Chrome
+        pass
+
+
 class BrowserGenerator(_GeminiBrowser):
     """Send one image request through the Gemini website in a dedicated Chrome profile."""
 
@@ -676,8 +707,14 @@ class BrowserGenerator(_GeminiBrowser):
                 self._wait_for(page, _GEMINI_IMAGE, before, replies_before, "an image")
                 page.wait_for_timeout(4000)  # let the full-size image finish loading
                 data_url = page.evaluate(_SAVE_LAST_IMAGE_JS)
+            except GenerationError:
+                raise
+            except Exception as exc:  # Playwright's own errors
+                if _window_closed(exc):
+                    raise GenerationError(WINDOW_CLOSED) from exc
+                raise
             finally:
-                context.close()
+                _close_quietly(context)
         if not isinstance(data_url, str) or "," not in data_url:
             raise GenerationError("Could not read the image from the Gemini page.")
         return to_png(base64.b64decode(data_url.split(",", 1)[1]))
@@ -715,8 +752,14 @@ class BrowserVideoGenerator(_GeminiBrowser):
                 self._send(page, request.prompt, images)
                 self._wait_for(page, _GEMINI_VIDEO, before, replies_before, "a video")
                 data = self._read_last_video(page, context)
+            except GenerationError:
+                raise
+            except Exception as exc:  # Playwright's own errors
+                if _window_closed(exc):
+                    raise GenerationError(WINDOW_CLOSED) from exc
+                raise
             finally:
-                context.close()
+                _close_quietly(context)
         return check_video(data)
 
     def _read_last_video(self, page, context) -> bytes:
@@ -1259,7 +1302,7 @@ def generate_video_with_retries(
         except GenerationError as exc:
             last = exc
             logger.warning("Video attempt %d/%d failed: %s", attempt, attempts, exc)
-            if isinstance(exc, GenerationSetupError) or str(exc).startswith(
+            if isinstance(exc, (GenerationSetupError, GenerationBlocked)) or str(exc).startswith(
                 (VIDEO_NEEDS_PLAN, VIDEO_NEEDS_GEMINI, "No API key")
             ):
                 break
@@ -1275,6 +1318,8 @@ def generate_with_retries(
     for attempt in range(1, max(1, attempts) + 1):
         try:
             return generator.generate(request)
+        except GenerationBlocked:
+            raise
         except GenerationError as exc:
             last = exc
             logger.warning("Generation attempt %d/%d failed: %s", attempt, attempts, exc)

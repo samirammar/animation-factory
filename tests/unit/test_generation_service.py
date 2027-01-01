@@ -331,3 +331,84 @@ def test_video_model_setting_is_cleaned() -> None:
     assert settings.video_model == "veo-3.1-generate-preview"
     with pytest.raises(ValidationError):
         GenerationSettings(video_model="veo 3")
+
+
+class TargetClosedError(Exception):
+    """Stands in for Playwright's error of the same name."""
+
+
+def test_a_closed_gemini_window_is_a_plain_retryable_error(tmp_path: Path, monkeypatch) -> None:
+    class Context:
+        closed = False
+
+        def close(self):
+            if self.closed:
+                raise TargetClosedError("Browser has been closed")
+            self.closed = True
+
+    class Page:
+        def locator(self, _selector):
+            raise TargetClosedError("Target page, context or browser has been closed")
+
+    class Playwright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    gen = gs.make_generator(GenerationSettings(), tmp_path)
+    context = Context()
+    monkeypatch.setattr(gs, "_sync_playwright", lambda: Playwright)
+    monkeypatch.setattr(gen, "_launch", lambda _pw: context)
+    monkeypatch.setattr(gen, "_open", lambda _context: Page())
+    with pytest.raises(gs.GenerationError, match="Gemini window closed"):
+        gen.generate(gs.GenerationRequest("pose"))
+    assert context.closed
+    # Plain generation errors are retried, so a closed window gets a fresh one.
+    calls = []
+
+    class Flaky:
+        def generate(self, request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise gs.GenerationError(gs.WINDOW_CLOSED)
+            return b"png"
+
+    assert gs.generate_with_retries(Flaky(), gs.GenerationRequest("pose"), 2) == b"png"
+
+
+def test_googles_traffic_check_is_reported_and_not_retried(tmp_path: Path) -> None:
+    class Locator:
+        def wait_for(self, timeout):
+            raise TimeoutError("no prompt box")
+
+    class Page:
+        url = "https://www.google.com/sorry/index?continue=https://gemini.google.com/app"
+
+        def goto(self, _url):
+            pass
+
+        def locator(self, _selector):
+            return Locator()
+
+    class Context:
+        pages = [Page()]
+
+    gen = gs.make_generator(GenerationSettings(), tmp_path)
+    with pytest.raises(gs.GenerationBlocked, match="unusual traffic"):
+        gen._open(Context())
+    Page.url = "https://gemini.google.com/app"
+    with pytest.raises(gs.GenerationError, match="Sign in first") as plain:
+        gen._open(Context())
+    assert not isinstance(plain.value, gs.GenerationBlocked)
+    calls = []
+
+    class Blocked:
+        def generate(self, request):
+            calls.append(request)
+            raise gs.GenerationBlocked(gs.GOOGLE_CHECK)
+
+    with pytest.raises(gs.GenerationBlocked):
+        gs.generate_with_retries(Blocked(), gs.GenerationRequest("pose"), 3)
+    assert len(calls) == 1

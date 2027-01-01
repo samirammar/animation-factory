@@ -217,6 +217,6 @@ def test_sheet_maker_and_layout_are_described_plainly() -> None:
     browser = GenerationSettings()
     assert image_route_description(browser).startswith("Gemini website") and "free account" in image_route_description(browser)
     api = GenerationSettings(route=GenerationRoute.API, model="gemini-2.5-flash-image")
-    assert image_route_description(api) == "Gemini API, gemini-2.5-flash-image"
+    assert image_route_description(api) == "Google Gemini API, gemini-2.5-flash-image"
     assert sheet_layout_text(8) == "Drawn as 4 × 2 on one image."
     assert "2 to 16" in sheet_layout_text(30)

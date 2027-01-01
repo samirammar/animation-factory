@@ -6,6 +6,7 @@ import argparse
 
 import flet as ft
 
+from .core import generation_service
 from .core.config import SettingsStore, get_app_version
 from .ui.app import FactoryApp
 from .ui.brand import ASSETS_DIR
@@ -51,6 +52,7 @@ def build_command(argv: list[str]) -> int:
         print(message, flush=True)
 
     store = SettingsStore()
+    generation_service.use_saved_keys(store.environment)  # keys typed in Settings
     manager = ProjectManager(store)
     try:
         recipe, base = pipeline_service.load_recipe(args.recipe)

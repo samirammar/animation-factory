@@ -7,6 +7,16 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Settings in SQLite, keys encrypted**: all settings now live in `komaya.db`
+  (an old `settings.json` moves in automatically). API keys can be pasted in
+  Settings, **API keys**: saved encrypted, with the unlock key in the system
+  keychain. Environment variables still work and are used first.
+- **Drawing and video through the OpenAI package**: Settings picks the service
+  (OpenAI, Google Gemini, xAI, or Other with its web address) and the model for
+  pictures, and separately for videos (new **API service** video choice).
+- **Feeling**: every game gets footsteps, jump and landing sounds, a looping
+  tune that fits the place, dust puffs, a small shake on big landings and
+  flickering torches. Switch each off or on in the game's Feeling card.
 - **Games with many levels**: the game's page shows its levels and hero, with
   **Add a level** (one sentence per new place). Levels get their own checked
   shapes and a menu.

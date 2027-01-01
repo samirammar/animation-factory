@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import sys
+from collections import ChainMap
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 
-from ..utils.files import atomic_write_json, read_json
+from pydantic import ValidationError
+
+from ..utils.files import read_json
 from .constants import APP_NAME, CONFIG_FILE_NAME, DISTRIBUTION_NAME
 from .models import AppSettings, RecentProject, utcnow
+from .settings_db import DB_NAME, Keychain, SecretsUnavailable, SettingsDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +58,19 @@ def get_app_data_dir() -> Path:
 
 
 class SettingsStore:
-    """Loads and saves :class:`AppSettings` as JSON.
+    """Loads and saves :class:`AppSettings` in ``komaya.db`` (SQLite), and keeps API keys encrypted there.
 
-    A corrupt or unreadable settings file is moved aside (``settings.json.corrupt``)
-    and defaults are used, so bad state can never prevent the application from
-    starting.
+    An older ``settings.json`` is moved into the database the first time and
+    kept as ``settings.json.migrated``. A broken database is moved aside
+    (``komaya.db.corrupt``) and defaults are used, so bad state can never
+    prevent the application from starting.
     """
 
-    def __init__(self, data_dir: str | Path | None = None) -> None:
+    def __init__(self, data_dir: str | Path | None = None, *, keychain: Keychain | None = None) -> None:
         self._data_dir = Path(data_dir).expanduser() if data_dir is not None else get_app_data_dir()
-        self._path = self._data_dir / CONFIG_FILE_NAME
+        self._path = self._data_dir / DB_NAME
+        self._json_path = self._data_dir / CONFIG_FILE_NAME
+        self.db = SettingsDatabase(self._path, keychain=keychain)
         self._settings: AppSettings | None = None
         self.load_error: str | None = None
 
@@ -85,29 +94,74 @@ class SettingsStore:
 
     def _load(self) -> AppSettings:
         self.load_error = None
-        if not self._path.exists():
-            return AppSettings()
         try:
-            raw = read_json(self._path)
-            if not isinstance(raw, dict):
-                raise ValueError("settings root must be a JSON object")
-            return AppSettings.model_validate(raw)
-        except (OSError, ValueError) as exc:
+            saved = self.db.read_settings()
+            if saved is not None:
+                return AppSettings.model_validate(saved)
+        except (sqlite3.DatabaseError, ValueError, ValidationError) as exc:
             self.load_error = f"Could not read settings from {self._path}: {exc}"
             logger.warning("%s. Using defaults.", self.load_error)
-            self._quarantine_broken_file()
+            self._quarantine(self._path)
             return AppSettings()
+        return self._migrate_json()
 
-    def _quarantine_broken_file(self) -> None:
+    def _migrate_json(self) -> AppSettings:
+        """Bring settings from the old settings.json into the database, once."""
+        if not self._json_path.exists():
+            return AppSettings()
         try:
-            broken = self._path.with_name(f"{self._path.name}.corrupt")
-            os.replace(self._path, broken)
+            raw = read_json(self._json_path)
+            if not isinstance(raw, dict):
+                raise ValueError("settings root must be a JSON object")
+            settings = AppSettings.model_validate(raw)
+        except (OSError, ValueError) as exc:
+            self.load_error = f"Could not read settings from {self._json_path}: {exc}"
+            logger.warning("%s. Using defaults.", self.load_error)
+            self._quarantine(self._json_path)
+            return AppSettings()
+        self._write(settings)
+        try:
+            os.replace(self._json_path, self._json_path.with_name(f"{self._json_path.name}.migrated"))
         except OSError:
-            logger.debug("Could not move broken settings file aside", exc_info=True)
+            logger.debug("Could not rename the old settings file", exc_info=True)
+        return settings
+
+    @staticmethod
+    def _quarantine(path: Path) -> None:
+        try:
+            os.replace(path, path.with_name(f"{path.name}.corrupt"))
+        except OSError:
+            logger.debug("Could not move broken settings aside", exc_info=True)
+
+    def _write(self, settings: AppSettings) -> None:
+        self.db.write_settings(settings.model_dump(mode="json"))
 
     def save(self) -> None:
-        atomic_write_json(self._path, self.settings.model_dump(mode="json"))
+        self._write(self.settings)
         self.load_error = None
+
+    # ------------------------------------------------------------- keys
+
+    def environment(self) -> Mapping[str, str]:
+        """Environment variables first, then the keys saved (encrypted) in Komaya."""
+        try:
+            saved = self.db.secrets()
+        except (SecretsUnavailable, sqlite3.DatabaseError):
+            logger.warning("Saved keys could not be opened; using environment variables only.", exc_info=True)
+            saved = {}
+        return ChainMap(dict(os.environ), saved)
+
+    def save_key(self, name: str, value: str) -> None:
+        self.db.save_secret(name, value)
+
+    def remove_key(self, name: str) -> None:
+        self.db.remove_secret(name)
+
+    def saved_keys(self) -> set[str]:
+        try:
+            return self.db.secret_names()
+        except sqlite3.DatabaseError:
+            return set()
 
     def record_recent_project(self, directory: str | Path, name: str) -> None:
         """Move ``directory`` to the front of the recent list and remember it."""

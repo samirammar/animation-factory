@@ -293,6 +293,8 @@ def route_description(settings: GenerationSettings) -> str:
         server = settings.mcp_server or "no server chosen"
         return f"MCP server {server}, tool {tool}"
     model = settings.video_model or "no video model chosen"
+    if source is VideoSource.OPENAI_STYLE:
+        return f"{settings.video_provider.label}, {model}"
     return f"{source.label}, {model}"
 
 

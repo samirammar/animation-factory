@@ -9,7 +9,7 @@ from pathlib import Path
 
 import flet as ft
 
-from ..core import character_service
+from ..core import character_service, generation_service
 from ..core.config import SettingsStore
 from ..core.events import AppEvent, EventBus
 from ..core.frame_editor_service import FrameEditorSession
@@ -61,6 +61,7 @@ class FactoryApp:
     def __init__(self, page: ft.Page, settings_store: SettingsStore | None = None) -> None:
         self.page = page
         self.settings_store = settings_store or SettingsStore()
+        generation_service.use_saved_keys(self.settings_store.environment)  # keys typed in Settings
         self.event_bus = EventBus()
         self.manager = ProjectManager(self.settings_store, event_bus=self.event_bus)
         self.file_picker = ft.FilePicker()
@@ -115,7 +116,7 @@ class FactoryApp:
         if settings_warning:
             self.show_snack(
                 "Settings could not be read; defaults were restored. "
-                "The old file was kept as settings.json.corrupt.",
+                "The unreadable file was kept in the data folder, ending in .corrupt.",
                 kind="warning",
             )
 

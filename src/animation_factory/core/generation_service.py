@@ -5,23 +5,26 @@ Two routes, picked in Settings (``AppSettings.generation``):
 * **Browser** (default): drives the Gemini website in Google Chrome with a
   dedicated profile, so the user signs in once and their normal browser is
   untouched. Needs the optional ``playwright`` package.
-* **API**: calls an image API with whatever model the user chooses. Google
-  Gemini (``generateContent`` image models) and OpenAI (GPT Image models,
-  or any OpenAI-compatible endpoint via ``OPENAI_BASE_URL``) are supported.
-  Model names change often, so none is hard-coded: ``list_models`` asks the
-  provider for its current image models.
+* **API**: the chosen service and model through the OpenAI package
+  (:mod:`.openai_generation`): OpenAI, Google Gemini, xAI, or any other
+  OpenAI-style service at its own address. For Google, pictures with
+  reference images use Google's own ``generateContent``, because its
+  OpenAI-style address takes words only. Model names change often, so none
+  is hard-coded: ``list_models`` asks the service for its current ones.
 
 Clips are cut from a generated **video** (``VideoGenerator``). Where the
 video comes from is chosen separately (``GenerationSettings.video_source``),
 and the model is always the user's choice:
 
 * the Gemini website (needs a Google AI plan on that account),
+* any OpenAI-style service through the OpenAI package (such as Sora),
 * Google's Veo models through the Gemini API (``predictLongRunning``),
 * any fal.ai image-to-video model, such as Kling 4.5 (``FAL_KEY``),
 * a tool on any MCP server, local (a command) or remote (an address).
 
-API keys are read from environment variables only and are never stored in
-settings or logged.
+API keys come from environment variables or, when typed in Settings, from
+Komaya's encrypted store (``settings_db``); environment variables win. Keys
+are never logged.
 """
 
 from __future__ import annotations
@@ -58,10 +61,20 @@ OPENAI_BASE_URL = "https://api.openai.com"
 API_KEY_ENV: dict[ImageProvider, tuple[str, ...]] = {
     ImageProvider.GEMINI: ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     ImageProvider.OPENAI: ("OPENAI_API_KEY",),
+    ImageProvider.XAI: ("XAI_API_KEY",),
+    ImageProvider.OTHER: ("OPENAI_COMPATIBLE_API_KEY",),
 }
 MODEL_EXAMPLES: dict[ImageProvider, str] = {
     ImageProvider.GEMINI: "gemini-3.1-flash-image-preview",
-    ImageProvider.OPENAI: "gpt-image-2",
+    ImageProvider.OPENAI: "gpt-image-2.6-flare",
+    ImageProvider.XAI: "grok-2-image",
+    ImageProvider.OTHER: "the model name your service uses",
+}
+VIDEO_MODEL_EXAMPLES: dict[ImageProvider, str] = {
+    ImageProvider.OPENAI: "sora-2",
+    ImageProvider.GEMINI: "a video model on your Gemini key",
+    ImageProvider.XAI: "a video model on your xAI key",
+    ImageProvider.OTHER: "the video model your service uses",
 }
 BROWSER_PROFILE_FOLDER = "browser-profile"
 KEYCHAIN_ARGS = ["--use-mock-keychain", "--password-store=basic"]
@@ -237,9 +250,30 @@ def _mime(path: Path) -> str:
 # ------------------------------------------------------------------- keys
 
 
+_saved_keys: Callable[[], Mapping[str, str]] | None = None
+
+
+def use_saved_keys(source: Callable[[], Mapping[str, str]] | None) -> None:
+    """Where keys come from when no ``env`` is given: the app passes its settings store here."""
+    global _saved_keys
+    _saved_keys = source
+
+
+def environment(env: Mapping[str, str] | None = None) -> Mapping[str, str]:
+    """``env`` when given; else environment variables, then keys saved in Komaya (environment wins)."""
+    if env is not None:
+        return env
+    if _saved_keys is not None:
+        try:
+            return _saved_keys()
+        except Exception:  # saved keys are a convenience; never block on them  # noqa: BLE001
+            logger.warning("Could not read saved keys", exc_info=True)
+    return os.environ
+
+
 def api_key_env(provider: ImageProvider, env: Mapping[str, str] | None = None) -> tuple[tuple[str, ...], str | None]:
     """Environment variable names for ``provider`` and the one that is set."""
-    env = os.environ if env is None else env
+    env = environment(env)
     names = API_KEY_ENV[provider]
     for name in names:
         if env.get(name, "").strip():
@@ -253,7 +287,7 @@ def _api_key(provider: ImageProvider, env: Mapping[str, str] | None) -> str:
         raise GenerationError(
             f"No API key found. Set {' or '.join(names)} in the environment, then restart the app."
         )
-    return (os.environ if env is None else env)[found].strip()
+    return environment(env)[found].strip()
 
 
 # ----------------------------------------------------------------- Gemini
@@ -448,58 +482,6 @@ def _multipart(fields: Sequence[tuple[str, str]], files: Sequence[tuple[str, Pat
         out.write(path.read_bytes() + b"\r\n")
     out.write(f"--{boundary}--\r\n".encode())
     return out.getvalue(), f"multipart/form-data; boundary={boundary}"
-
-
-class OpenAIApiGenerator:
-    def __init__(
-        self,
-        model: str,
-        api_key: str,
-        *,
-        http: HttpClient | None = None,
-        base_url: str = OPENAI_BASE_URL,
-    ) -> None:
-        if not model:
-            raise GenerationError("Choose an image model in Settings first.")
-        self.model = model
-        self._key = api_key
-        self._http = http or UrllibClient()
-        self._base = base_url.rstrip("/").removesuffix("/v1")
-
-    def generate(self, request: GenerationRequest) -> bytes:
-        auth = {"Authorization": f"Bearer {self._key}"}
-        if request.images:
-            body, content_type = _multipart(
-                [("model", self.model), ("prompt", request.prompt), ("n", "1")],
-                [("image[]", Path(p)) for p in request.images],
-            )
-            status, payload = self._http.request(
-                "POST",
-                f"{self._base}/v1/images/edits",
-                headers={**auth, "Content-Type": content_type},
-                body=body,
-            )
-        else:
-            status, payload = self._http.request(
-                "POST",
-                f"{self._base}/v1/images/generations",
-                headers={**auth, "Content-Type": "application/json"},
-                body=json.dumps({"model": self.model, "prompt": request.prompt, "n": 1}).encode(),
-            )
-        data = _json_or_error(status, payload, "OpenAI")
-        for item in data.get("data") or []:
-            if item.get("b64_json"):
-                return to_png(base64.b64decode(item["b64_json"]))
-        raise GenerationError("OpenAI returned no image.")
-
-    def list_models(self) -> list[str]:
-        status, payload = self._http.request(
-            "GET", f"{self._base}/v1/models", headers={"Authorization": f"Bearer {self._key}"}
-        )
-        data = _json_or_error(status, payload, "OpenAI")
-        return sorted(
-            {str(m.get("id")) for m in data.get("data") or [] if "image" in str(m.get("id", "")).lower()}
-        )
 
 
 # ---------------------------------------------------------------- browser
@@ -1105,7 +1087,7 @@ class McpVideoGenerator:
         self.server = server.strip()
         self.tool = tool.strip()
         self._options = dict(options or {})
-        self._env = os.environ if env is None else env
+        self._env = environment(env)
         self._http = http or UrllibClient()
         self._connect = connect or McpClient.connect
         self._timeout_s = timeout_s
@@ -1204,13 +1186,21 @@ def make_api_client(
     *,
     env: Mapping[str, str] | None = None,
     http: HttpClient | None = None,
-) -> GeminiApiGenerator | OpenAIApiGenerator:
+    client=None,
+):
+    """The picture maker for the API route: the chosen service through the OpenAI package."""
+    from . import openai_generation as oa
+
     key = _api_key(settings.provider, env)
-    environ = os.environ if env is None else env
+    environ = environment(env)
+    url = oa.base_url(settings.provider, settings.api_base_url if settings.provider is ImageProvider.OTHER else "", environ)
+    references = None
     if settings.provider is ImageProvider.GEMINI:
-        return GeminiApiGenerator(settings.model, key, http=http)
-    base = environ.get("OPENAI_BASE_URL", "").strip() or OPENAI_BASE_URL
-    return OpenAIApiGenerator(settings.model, key, http=http, base_url=base)
+        # Google's OpenAI-style address takes words only; pictures with references use Google's own.
+        references = GeminiApiGenerator(settings.model, key, http=http)
+    return oa.OpenAIStyleImageGenerator(
+        settings.provider, settings.model, client or oa.make_client(key, url), with_references=references, http=http
+    )
 
 
 def make_generator(
@@ -1237,6 +1227,9 @@ def list_models(
 ) -> list[str]:
     """Image models the provider offers right now (needs the API key; free)."""
     probe = settings.model_copy(update={"model": settings.model or "probe"})
+    if probe.provider is ImageProvider.GEMINI:
+        # Google's own list says which image models take reference pictures.
+        return GeminiApiGenerator(probe.model, _api_key(probe.provider, env), http=http).list_models()
     return make_api_client(probe, env=env, http=http).list_models()
 
 
@@ -1247,7 +1240,7 @@ VIDEO_NEEDS_GEMINI = (
 
 
 def _key_from(names: Sequence[str], env: Mapping[str, str] | None, what: str) -> str:
-    environ = os.environ if env is None else env
+    environ = environment(env)
     for name in names:
         if environ.get(name, "").strip():
             return environ[name].strip()
@@ -1274,9 +1267,21 @@ def make_video_generator(
         return FalVideoGenerator(settings.video_model, _key_from(FAL_KEY_ENV, env, "fal.ai"), options=options, http=http)
     if source is VideoSource.MCP:
         return McpVideoGenerator(settings.mcp_server, settings.mcp_tool, options=options, env=env, http=http)
+    if source is VideoSource.OPENAI_STYLE:
+        return _openai_video(settings, env, options)
     if settings.provider is not ImageProvider.GEMINI:
         raise GenerationSetupError(VIDEO_NEEDS_GEMINI)
     return GeminiVeoGenerator(settings.video_model, _api_key(settings.provider, env), http=http)
+
+
+def _openai_video(settings: GenerationSettings, env: Mapping[str, str] | None, options: dict, client=None):
+    from . import openai_generation as oa
+
+    provider = settings.video_provider
+    key = _api_key(provider, env)
+    environ = environment(env)
+    url = oa.base_url(provider, settings.video_base_url if provider is ImageProvider.OTHER else "", environ)
+    return oa.OpenAIStyleVideoGenerator(provider, settings.video_model, client or oa.make_client(key, url), options=options)
 
 
 def list_video_models(
@@ -1285,7 +1290,9 @@ def list_video_models(
     env: Mapping[str, str] | None = None,
     http: HttpClient | None = None,
 ) -> list[str]:
-    """Veo models the Gemini API offers right now (needs the API key; free)."""
+    """Video models on offer right now: the API service's, or Veo on the Gemini key (free to ask)."""
+    if settings.video_source is VideoSource.OPENAI_STYLE:
+        return _openai_video(settings.model_copy(update={"video_model": settings.video_model or "probe"}), env, {}).list_models()
     if settings.provider is not ImageProvider.GEMINI:
         raise GenerationSetupError(VIDEO_NEEDS_GEMINI)
     return GeminiVeoGenerator("probe", _api_key(settings.provider, env), http=http).list_models()

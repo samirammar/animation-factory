@@ -345,7 +345,8 @@ Komaya then makes, in order, skipping anything already made:
 1. **Hero**: draws the character (or uses your picture).
 2. **Idle, Run, Jump**: one sprite sheet each, cut into frames.
 3. **World**: building blocks, two background layers and props.
-4. **Game**: a game you can double-click (`<Title>.app` on a Mac) plus its
+4. **Feeling**: sounds, a tune that fits the place, and small effects.
+5. **Game**: a game you can double-click (`<Title>.app` on a Mac) plus its
    project files for Godot 4, both in `exports/game/<title>/`.
 
 Press **Play** to start it (Komaya needs Godot 4 installed once, free). Then
@@ -480,17 +481,26 @@ See [docs/maps.md](docs/maps.md).
 
 ### Application data
 
-Settings (recent projects, last opened project, default projects folder, startup
-behavior) are stored in:
+All settings (recent projects, last opened project, default projects folder,
+startup behavior, drawing and video choices) are stored in one SQLite database,
+`komaya.db`, in:
 
-- Linux: `~/.config/animation-factory/settings.json`
-- macOS: `~/Library/Application Support/animation-factory/settings.json`
-- Windows: `%APPDATA%\animation-factory\settings.json`
+- Linux: `~/.config/animation-factory/`
+- macOS: `~/Library/Application Support/animation-factory/`
+- Windows: `%APPDATA%\animation-factory\`
+
+API keys typed in Settings, **API keys**, are kept in the same database,
+encrypted (Fernet, from the `cryptography` package). The key that unlocks
+them is kept in the system keychain (macOS Keychain, Windows Credential
+Manager, or the Secret Service on Linux), never in the file, so a copied
+`komaya.db` does not reveal them. A key set as an environment variable is
+used first. An older `settings.json` is moved into the database on first start
+and kept as `settings.json.migrated`.
 
 Override the location for portable installs or tests with
 `ANIMATION_FACTORY_DATA_DIR=/path/to/data`.
 
-A corrupt settings file is moved aside as `settings.json.corrupt` and defaults
+A corrupt settings database is moved aside as `komaya.db.corrupt` and defaults
 are used so the application always starts.
 
 ### Project workspace

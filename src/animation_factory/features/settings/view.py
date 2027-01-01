@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import flet as ft
 from pydantic import ValidationError
 
-from ...core import generation_service
+from ...core import generation_service, settings_db
 from ...core.config import APP_NAME, APP_VERSION
 from ...core.events import AppEvent
 from ...core.models import GenerationRoute, GenerationSettings, ImageProvider, VideoSource
@@ -68,7 +69,112 @@ class SettingsView:
             keyboard_type=ft.KeyboardType.NUMBER,
         )
         self.form_error = form_error_text()
+        self._build_key_controls()
         self._build_generation_controls(settings.generation)
+
+    # -------------------------------------------------------------- API keys
+
+    def _build_key_controls(self) -> None:
+        self._saved_keys = self.app.settings_store.saved_keys()
+        self.key_fields: dict[str, ft.TextField] = {}
+        self.key_remove_buttons: dict[str, ft.Control] = {}
+        self.keys_status = ft.Text(size=12, color=COLORS.text_muted, visible=False)
+        for name in settings_db.SECRET_NAMES:
+            field = styled_text_field(
+                label=None,
+                hint_text=self._key_hint(name),
+                on_submit=partial(self._save_key, name),
+                expand=True,
+                dense=True,
+            )
+            field.password = True  # never shown; a saved key is never put back in the field
+            field.can_reveal_password = True
+            self.key_fields[name] = field
+            remove = ghost_button("Remove", icon=ft.Icons.DELETE_OUTLINE, on_click=partial(self._remove_key, name))
+            remove.visible = name in self._saved_keys
+            self.key_remove_buttons[name] = remove
+
+    def _key_source(self, names: tuple[str, ...] | list[str]) -> tuple[str, str] | None:
+        """("env", name) when an environment variable has the key, ("saved", name) when Komaya has it."""
+        for name in names:
+            if os.environ.get(name, "").strip():
+                return "env", name
+        for name in names:
+            if name in self._saved_keys:
+                return "saved", name
+        return None
+
+    def _key_hint(self, name: str) -> str:
+        if os.environ.get(name, "").strip():
+            return f"Set by the environment variable {name}, which is used first"
+        if name in self._saved_keys:
+            return "Saved (encrypted). Paste a new key to replace it"
+        return "Paste the key"
+
+    def _keys_section(self) -> ft.Control:
+        rows = []
+        for name, label in settings_db.SECRET_NAMES.items():
+            rows.append(
+                ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(width=150, content=ft.Text(label, size=13, color=COLORS.text)),
+                        self.key_fields[name],
+                        secondary_button("Save", on_click=partial(self._save_key, name)),
+                        self.key_remove_buttons[name],
+                    ],
+                )
+            )
+        return section(
+            "API keys",
+            ft.Text(
+                "Keys are saved encrypted in Komaya's settings database. The key that unlocks them stays in this "
+                "computer's keychain, never in the file. A key set as an environment variable is used first.",
+                size=12,
+                color=COLORS.text_muted,
+            ),
+            *rows,
+            self.keys_status,
+        )
+
+    def _keys_changed(self, message: str, ok: bool = True) -> None:
+        self._saved_keys = self.app.settings_store.saved_keys()
+        for name, field in self.key_fields.items():
+            field.value = ""
+            field.hint_text = self._key_hint(name)
+            self.key_remove_buttons[name].visible = name in self._saved_keys
+        self.keys_status.value = message
+        self.keys_status.color = COLORS.success if ok else COLORS.error
+        self.keys_status.visible = True
+        self._refresh_key_status()
+        self._sync_video_groups()
+        self.app.page.update()
+
+    async def _save_key(self, name: str, _event: object = None) -> None:
+        value = (self.key_fields[name].value or "").strip()
+        label = settings_db.SECRET_NAMES[name]
+        if not value:
+            self._keys_changed(f"Paste the {label} key first.", ok=False)
+            return
+        try:
+            await asyncio.to_thread(self.app.settings_store.save_key, name, value)
+        except (settings_db.SecretsUnavailable, ValueError, OSError) as exc:
+            self._keys_changed(str(exc), ok=False)
+            return
+        self._keys_changed(f"{label} key saved, encrypted.")
+
+    async def _remove_key(self, name: str, _event: object = None) -> None:
+        await asyncio.to_thread(self.app.settings_store.remove_key, name)
+        self._keys_changed(f"{settings_db.SECRET_NAMES[name]} key removed.")
+
+    def _key_line(self, names: tuple[str, ...], what: str, note: str = "") -> tuple[bool, str]:
+        source = self._key_source(names)
+        if source is None:
+            return False, f"No {what} key. Paste it under API keys below, or set {' or '.join(names)}.{note}"
+        kind, name = source
+        where = f"the environment variable {name}" if kind == "env" else "Komaya (encrypted)"
+        return True, f"{what} key found in {where}."
 
     # ------------------------------------------------------ image generation
 
@@ -104,6 +210,14 @@ class SettingsView:
             selected=gen.provider.value,
             on_change=self._on_provider_change,
         )
+        self.base_url_field = styled_text_field(
+            label="Service address",
+            value=gen.api_base_url,
+            hint_text="https://my-service.example/v1",
+            helper="The web address of the OpenAI-style service. Its key goes in OPENAI_COMPATIBLE_API_KEY.",
+            expand=True,
+        )
+        self.base_url_row = ft.Row(controls=[self.base_url_field], visible=gen.provider is ImageProvider.OTHER)
         self.model_field = styled_text_field(
             label="Image model",
             value=gen.model,
@@ -142,6 +256,23 @@ class SettingsView:
 
     def _build_video_controls(self, gen: GenerationSettings) -> None:
         self._video_source = gen.video_source
+        self._video_provider = gen.video_provider
+        self.video_provider_control = segmented_control(
+            options=[(provider.value, provider.label) for provider in ImageProvider],
+            selected=gen.video_provider.value,
+            on_change=self._on_video_provider_change,
+        )
+        self.video_provider_row = self._setting_row(
+            "Service", "Which service makes the video, through the OpenAI package.", self.video_provider_control
+        )
+        self.video_base_url_field = styled_text_field(
+            label="Video service address",
+            value=gen.video_base_url,
+            hint_text="https://my-service.example/v1",
+            helper="The web address of the OpenAI-style service. Its key goes in OPENAI_COMPATIBLE_API_KEY.",
+            expand=True,
+        )
+        self.video_base_url_row = ft.Row(controls=[self.video_base_url_field])
         self.video_source_control = segmented_control(
             options=[(source.value, source.label) for source in VideoSource],
             selected=gen.video_source.value,
@@ -229,21 +360,18 @@ class SettingsView:
         source = self._video_source
         if source is VideoSource.GEMINI_WEBSITE:
             return True, ""
+        if source is VideoSource.OPENAI_STYLE:
+            provider = self._video_provider
+            return self._key_line(generation_service.API_KEY_ENV[provider], provider.label)
         if source is VideoSource.VEO:
-            names, found = generation_service.api_key_env(ImageProvider.GEMINI)
-            return (True, f"Gemini key found in {found}.") if found else (
-                False, f"No Gemini key. Set {' or '.join(names)} and restart the app. Veo needs billing on the key."
-            )
+            return self._key_line(generation_service.API_KEY_ENV[ImageProvider.GEMINI], "Gemini", " Veo needs billing on the key.")
         if source is VideoSource.FAL:
-            found = next((n for n in generation_service.FAL_KEY_ENV if os.environ.get(n, "").strip()), None)
-            return (True, f"fal.ai key found in {found}.") if found else (
-                False, "No fal.ai key. Set FAL_KEY and restart the app. fal.ai bills per second of video."
-            )
-        token = os.environ.get("KOMAYA_MCP_TOKEN", "").strip()
+            return self._key_line(generation_service.FAL_KEY_ENV, "fal.ai", " fal.ai bills per second of video.")
+        found = self._key_source(("KOMAYA_MCP_TOKEN",))
         return True, (
-            "Token found in KOMAYA_MCP_TOKEN; it is sent to https servers."
-            if token
-            else "Servers that need a token (such as Hugging Face) read it from KOMAYA_MCP_TOKEN."
+            "MCP token found; it is sent to https servers."
+            if found
+            else "Servers that need a token (such as Hugging Face) use the MCP server token under API keys."
         )
 
     def _sync_video_groups(self) -> None:
@@ -251,22 +379,32 @@ class SettingsView:
         notes = {
             VideoSource.GEMINI_WEBSITE: "Uses the browser above. Making videos there needs a Google AI plan "
             "on the signed-in Google account.",
+            VideoSource.OPENAI_STYLE: "Any OpenAI-style service and its video model, such as OpenAI's Sora. "
+            "Komaya sends the first frame and the motion and takes the video back.",
             VideoSource.VEO: "Google's Veo models through the Gemini API.",
             VideoSource.FAL: "Any image-to-video model on fal.ai, such as Kling 4.5.",
             VideoSource.MCP: "A video tool on any MCP server. Komaya sends the start image and the prompt "
             "and takes the video back.",
         }
         self.video_note.value = notes[source]
-        self.veo_row.visible = source in (VideoSource.VEO, VideoSource.FAL)
-        self.load_video_models_button.visible = source is VideoSource.VEO
-        if source in VIDEO_MODEL_HELP:
+        api_service = source is VideoSource.OPENAI_STYLE
+        self.video_provider_row.visible = api_service
+        self.video_base_url_row.visible = api_service and self._video_provider is ImageProvider.OTHER
+        self.veo_row.visible = source in (VideoSource.VEO, VideoSource.FAL, VideoSource.OPENAI_STYLE)
+        self.load_video_models_button.visible = source in (VideoSource.VEO, VideoSource.OPENAI_STYLE)
+        if api_service:
+            self.video_model_field.hint_text = f"For example, {generation_service.VIDEO_MODEL_EXAMPLES[self._video_provider]}"
+            self.video_model_field.helper = "Any video model the service offers. Load models lists them."
+        elif source in VIDEO_MODEL_HELP:
             hint, helper = VIDEO_MODEL_HELP[source]
             self.video_model_field.hint_text = hint
             self.video_model_field.helper = helper
-        self.video_model_picker_row.visible = self.video_model_picker_row.visible and source is VideoSource.VEO
+        self.video_model_picker_row.visible = self.video_model_picker_row.visible and source in (
+            VideoSource.VEO, VideoSource.OPENAI_STYLE
+        )
         self.fal_picks.visible = source is VideoSource.FAL
         self.mcp_group.visible = source is VideoSource.MCP
-        self.video_options_group.visible = source in (VideoSource.FAL, VideoSource.MCP)
+        self.video_options_group.visible = source in (VideoSource.FAL, VideoSource.MCP, VideoSource.OPENAI_STYLE)
         ok, text = self._video_key_line()
         self.video_key_status.visible = bool(text)
         self.load_video_models_button.disabled = not ok
@@ -283,6 +421,16 @@ class SettingsView:
         value = self._choice(event)
         if value:
             self._video_source = VideoSource(value)
+            self.video_status.visible = False
+            self._sync_video_groups()
+            self.app.page.update()
+
+    def _on_video_provider_change(self, event: ft.Event[ft.SegmentedButton]) -> None:
+        value = self._choice(event)
+        if value:
+            self._video_provider = ImageProvider(value)
+            self.video_model_picker.options = []
+            self.video_model_picker_row.visible = False
             self.video_status.visible = False
             self._sync_video_groups()
             self.app.page.update()
@@ -357,18 +505,10 @@ class SettingsView:
             self.sign_in_button.disabled = True
 
     def _refresh_key_status(self) -> None:
-        names, found = generation_service.api_key_env(self._provider)
-        self.load_models_button.disabled = found is None
-        self.load_models_button.tooltip = None if found else "Set the API key first"
-        if found:
-            icon, color = ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success
-            text = f"API key found in {found}."
-        else:
-            icon, color = ft.Icons.WARNING_AMBER, COLORS.warning
-            text = (
-                f"No API key. Set {' or '.join(names)} in your environment and restart "
-                "the app. Keys are never saved in settings."
-            )
+        found, text = self._key_line(generation_service.API_KEY_ENV[self._provider], self._provider.label)
+        self.load_models_button.disabled = not found
+        self.load_models_button.tooltip = None if found else "Add the API key first"
+        icon, color = (ft.Icons.CHECK_CIRCLE_OUTLINE, COLORS.success) if found else (ft.Icons.WARNING_AMBER, COLORS.warning)
         self.key_status.controls = [
             ft.Icon(icon, size=16, color=color),
             ft.Text(text, size=12, color=COLORS.text_muted, expand=True),
@@ -395,6 +535,7 @@ class SettingsView:
             return
         self._provider = ImageProvider(value)
         self.model_field.hint_text = self._model_hint(self._provider)
+        self.base_url_row.visible = self._provider is ImageProvider.OTHER
         self.model_picker.options = []
         self.model_picker_row.visible = False
         self.models_status.visible = False
@@ -408,7 +549,15 @@ class SettingsView:
             self.app.page.update()
 
     async def _load_models(self) -> None:
-        probe = GenerationSettings(route=GenerationRoute.API, provider=self._provider)
+        try:
+            probe = GenerationSettings(
+                route=GenerationRoute.API, provider=self._provider, api_base_url=(self.base_url_field.value or "").strip()
+            )
+        except ValidationError:
+            self.base_url_field.error = "The address must start with https://"
+            self.app.page.update()
+            return
+        self.base_url_field.error = None
         self.load_models_button.disabled = True
         self.models_status.value = f"Asking {self._provider.label} for its image models…"
         self.models_status.color = COLORS.text_muted
@@ -449,9 +598,23 @@ class SettingsView:
             self.app.page.update()
 
     async def _load_video_models(self) -> None:
-        probe = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.GEMINI)
+        api_service = self._video_source is VideoSource.OPENAI_STYLE
+        try:
+            probe = GenerationSettings(
+                route=GenerationRoute.API,
+                provider=ImageProvider.GEMINI,
+                video_source=self._video_source,
+                video_provider=self._video_provider,
+                video_base_url=(self.video_base_url_field.value or "").strip(),
+            )
+        except ValidationError:
+            self.video_base_url_field.error = "The address must start with https://"
+            self.app.page.update()
+            return
+        self.video_base_url_field.error = None
+        asked = self._video_provider.label if api_service else "Gemini"
         self.load_video_models_button.disabled = True
-        self.video_status.value = "Asking Gemini for its video models…"
+        self.video_status.value = f"Asking {asked} for its video models…"
         self.video_status.color = COLORS.text_muted
         self.video_status.visible = True
         self.app.page.update()
@@ -470,6 +633,8 @@ class SettingsView:
             self.video_status.value = (
                 f"{len(models)} video {'model' if len(models) == 1 else 'models'} available."
                 if models
+                else f"{asked} listed no video models for this key. You can still type a model name."
+                if api_service
                 else "Gemini listed no Veo models for this key. Veo needs billing on the key's project."
             )
             self.video_status.color = COLORS.text_muted
@@ -514,7 +679,10 @@ class SettingsView:
             ft.Row(controls=[self.sign_in_button]),
         ]
         self.api_group.controls = [
-            self._setting_row("Provider", "Which image API to call.", self.provider_control),
+            self._setting_row(
+                "Service", "Which service draws, through the OpenAI package.", self.provider_control
+            ),
+            self.base_url_row,
             ft.Row(
                 controls=[self.model_field, self.load_models_button],
                 spacing=8,
@@ -541,6 +709,8 @@ class SettingsView:
                 self.video_source_control,
             ),
             self.video_note,
+            self.video_provider_row,
+            self.video_base_url_row,
             self.veo_row,
             self.video_model_picker_row,
             self.fal_picks,
@@ -584,8 +754,8 @@ class SettingsView:
                                         color=COLORS.text,
                                     ),
                                     ft.Text(
-                                        f"{load_error} The unreadable file was kept as "
-                                        "settings.json.corrupt in the data folder.",
+                                        f"{load_error} The unreadable file was kept next to it, "
+                                        "ending in .corrupt.",
                                         size=12,
                                         color=COLORS.text_muted,
                                     ),
@@ -660,7 +830,7 @@ class SettingsView:
 
         info_rows = [
             ("Version", f"{APP_NAME} {APP_VERSION}"),
-            ("Settings file", str(self.app.settings_store.path)),
+            ("Settings database", str(self.app.settings_store.path)),
             ("Data folder", str(self.app.settings_store.data_dir)),
             ("Theme", "Dark"),
         ]
@@ -688,6 +858,8 @@ class SettingsView:
                     history,
                     divider(),
                     self._generation_section(),
+                    divider(),
+                    self._keys_section(),
                     divider(),
                     footer,
                 ],
@@ -798,6 +970,8 @@ class SettingsView:
         for field in (
             self.model_field,
             self.video_model_field,
+            self.base_url_field,
+            self.video_base_url_field,
             self.attempts_field,
             self.browser_url_field,
             self.video_options_field,
@@ -822,6 +996,19 @@ class SettingsView:
             self.video_model_field.error = "Enter the fal.ai model id, or use a quick pick."
             problems.append("fal.ai needs a model")
             return None
+        if self._route is GenerationRoute.API and self._provider is ImageProvider.OTHER and not (self.base_url_field.value or "").strip():
+            self.base_url_field.error = "Enter the service's web address."
+            problems.append("the Other service needs an address")
+            return None
+        if self._video_source is VideoSource.OPENAI_STYLE:
+            if not (self.video_model_field.value or "").strip():
+                self.video_model_field.error = "Type a video model or pick one from Load models."
+                problems.append("the video service needs a model")
+                return None
+            if self._video_provider is ImageProvider.OTHER and not (self.video_base_url_field.value or "").strip():
+                self.video_base_url_field.error = "Enter the video service's web address."
+                problems.append("the Other video service needs an address")
+                return None
         if self._video_source is VideoSource.MCP:
             for field, what in ((self.mcp_server_field, "a server"), (self.mcp_tool_field, "a tool")):
                 if not (field.value or "").strip():
@@ -836,7 +1023,10 @@ class SettingsView:
                     "route": self._route,
                     "provider": self._provider,
                     "model": model,
+                    "api_base_url": (self.base_url_field.value or "").strip(),
                     "video_source": self._video_source,
+                    "video_provider": self._video_provider,
+                    "video_base_url": (self.video_base_url_field.value or "").strip(),
                     "video_model": (self.video_model_field.value or "").strip(),
                     "video_options": (self.video_options_field.value or "").strip(),
                     "mcp_server": (self.mcp_server_field.value or "").strip(),
@@ -851,7 +1041,9 @@ class SettingsView:
             message = exc.errors()[0].get("msg", "Invalid value").removeprefix("Value error, ")
             text = str(exc)
             target = (
-                self.browser_url_field if "browser_url" in text
+                self.video_base_url_field if "video_base_url" in text
+                else self.base_url_field if "api_base_url" in text
+                else self.browser_url_field if "browser_url" in text
                 else self.video_options_field if "video_options" in text
                 else self.video_model_field if "video_model" in text
                 else self.model_field

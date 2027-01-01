@@ -709,20 +709,23 @@ class GenerationRoute(StrEnum):
 
 
 class ImageProvider(StrEnum):
-    """Image APIs the API route can call."""
+    """OpenAI-style services the API route can call (through the OpenAI package)."""
 
-    GEMINI = "gemini"
     OPENAI = "openai"
+    GEMINI = "gemini"
+    XAI = "xai"
+    OTHER = "other"  # any OpenAI-style service, at the address in ``api_base_url``
 
     @property
     def label(self) -> str:
-        return {"gemini": "Gemini", "openai": "OpenAI"}[self.value]
+        return {"gemini": "Google Gemini", "openai": "OpenAI", "xai": "xAI", "other": "Other"}[self.value]
 
 
 class VideoSource(StrEnum):
     """Where clip videos come from. The model is the user's choice, never fixed."""
 
     GEMINI_WEBSITE = "gemini_website"
+    OPENAI_STYLE = "openai"  # any OpenAI-style service, through the OpenAI package
     VEO = "veo"
     FAL = "fal"
     MCP = "mcp"
@@ -731,6 +734,7 @@ class VideoSource(StrEnum):
     def label(self) -> str:
         return {
             "gemini_website": "Gemini website",
+            "openai": "API service",
             "veo": "Veo API",
             "fal": "fal.ai",
             "mcp": "MCP server",
@@ -742,8 +746,8 @@ class GenerationSettings(BaseModel):
 
     The browser route drives the Gemini website in Chrome with its own
     profile (sign in once). The API route calls an image API with any model
-    the user picks; keys come from environment variables and are never
-    written to the settings file.
+    the user picks; keys come from environment variables or the encrypted
+    store in ``settings_db``, never from this model.
     """
 
     model_config = ConfigDict(validate_assignment=True, extra="ignore")
@@ -751,6 +755,11 @@ class GenerationSettings(BaseModel):
     route: GenerationRoute = GenerationRoute.BROWSER
     provider: ImageProvider = ImageProvider.GEMINI
     model: str = Field(default="", max_length=200)
+    # The web address of an "Other" service (OpenAI-style, usually ending in /v1).
+    api_base_url: str = Field(default="", max_length=500)
+    # Which service makes videos when video_source is the API service.
+    video_provider: ImageProvider = ImageProvider.OPENAI
+    video_base_url: str = Field(default="", max_length=500)  # the video service's address when it is "Other"
     # Where clip videos come from, and the model to use there (Veo name or
     # fal.ai endpoint id such as kling/v4.5-preview/image-to-video).
     video_source: VideoSource = VideoSource.GEMINI_WEBSITE
@@ -785,6 +794,14 @@ class GenerationSettings(BaseModel):
             if data.get("route") == "api" and data.get("provider", "gemini") == "gemini":
                 data = {**data, "video_source": "veo"}
         return data
+
+    @field_validator("api_base_url", "video_base_url")
+    @classmethod
+    def _check_base_url(cls, value: str) -> str:
+        value = value.strip()
+        if value and not value.startswith(("https://", "http://")):
+            raise ValueError("the service address must start with https://")
+        return value
 
     @field_validator("video_options")
     @classmethod

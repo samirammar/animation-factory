@@ -116,24 +116,109 @@ def test_gemini_model_list_keeps_image_models_that_take_references() -> None:
     assert gs.list_models(settings, env={"GEMINI_API_KEY": "k"}, http=http) == ["gemini-a-image"]
 
 
-def test_openai_edit_sends_every_reference_as_multipart(ref: Path) -> None:
-    image = base64.b64encode(_png()).decode()
-    http = FakeHttp((200, {"data": [{"b64_json": image}]}))
+class FakeOpenAI:
+    """Stands in for openai.OpenAI: records calls and returns one picture or video."""
+
+    def __init__(self, picture: bytes = b"", statuses=("completed",), models=()):
+        from types import SimpleNamespace as NS
+
+        self.calls: list[tuple[str, dict]] = []
+        answer = NS(data=[NS(b64_json=base64.b64encode(picture).decode(), url=None)])
+        self.images = NS(
+            generate=lambda **kw: (self.calls.append(("generate", kw)), answer)[1],
+            edit=lambda **kw: (self.calls.append(("edit", kw)), answer)[1],
+        )
+        states = iter(statuses)
+        job = lambda: NS(id="v1", status=next(states, "completed"), error=NS(message="too busy"))  # noqa: E731
+        video = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 20
+        self.videos = NS(
+            create=lambda **kw: (self.calls.append(("create", kw)), job())[1],
+            retrieve=lambda video_id: (self.calls.append(("retrieve", {"id": video_id})), job())[1],
+            download_content=lambda video_id: NS(content=video),
+        )
+        self.models = NS(list=lambda: [NS(id=m) for m in models])
+
+
+def test_openai_package_edits_with_every_reference(ref: Path) -> None:
+    fake = FakeOpenAI(_png())
     settings = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.OPENAI, model="gpt-image-x")
-    gen = gs.make_generator(settings, Path("."), env={"OPENAI_API_KEY": "sk", "OPENAI_BASE_URL": "https://gw.example/v1"}, http=http)
-    gen.generate(gs.GenerationRequest("pose", (ref, ref)))
-    call = http.calls[0]
-    assert call["url"] == "https://gw.example/v1/images/edits"
-    assert call["headers"]["Authorization"] == "Bearer sk"
-    assert call["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
-    assert call["body"].count(b'name="image[]"') == 2
-    assert b"gpt-image-x" in call["body"]
+    gen = gs.make_api_client(settings, env={"OPENAI_API_KEY": "sk"}, client=fake)
+    assert gen.generate(gs.GenerationRequest("pose", (ref, ref))).startswith(b"\x89PNG")
+    kind, call = fake.calls[0]
+    assert kind == "edit" and call["model"] == "gpt-image-x" and len(call["image"]) == 2
+    assert "response_format" not in call  # OpenAI's picture models reject it
+    gen.generate(gs.GenerationRequest("pose"))
+    assert fake.calls[1][0] == "generate"
 
 
-def test_openai_without_references_uses_generations() -> None:
-    http = FakeHttp((200, {"data": [{"b64_json": base64.b64encode(_png()).decode()}]}))
-    gs.OpenAIApiGenerator("m", "k", http=http).generate(gs.GenerationRequest("pose"))
-    assert http.calls[0]["url"].endswith("/v1/images/generations")
+def test_every_service_uses_its_own_address_and_key() -> None:
+    from animation_factory.core import openai_generation as oa
+
+    assert oa.base_url(ImageProvider.XAI) == "https://api.x.ai/v1"
+    assert "generativelanguage" in oa.base_url(ImageProvider.GEMINI)
+    assert oa.base_url(ImageProvider.OPENAI, env={"OPENAI_BASE_URL": "https://gw.example/v1"}) == "https://gw.example/v1"
+    assert oa.base_url(ImageProvider.OTHER, "https://my.service/v1") == "https://my.service/v1"
+    with pytest.raises(gs.GenerationSetupError, match="web address"):
+        oa.base_url(ImageProvider.OTHER)
+    other = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.OTHER, model="m", api_base_url="https://my.service/v1")
+    with pytest.raises(gs.GenerationError, match="OPENAI_COMPATIBLE_API_KEY"):
+        gs.make_api_client(other, env={})
+    gen = gs.make_api_client(other, env={"OPENAI_COMPATIBLE_API_KEY": "k"})
+    assert str(gen._client.base_url).startswith("https://my.service/v1")
+    with pytest.raises(Exception, match="https://"):
+        GenerationSettings(api_base_url="my.service")
+
+
+def test_gemini_pictures_with_references_use_googles_own_connection(ref: Path) -> None:
+    fake = FakeOpenAI(_png())
+    http = FakeHttp((200, {"candidates": [{"content": {"parts": [{"inlineData": {"data": base64.b64encode(_png()).decode()}}]}}]}))
+    settings = GenerationSettings(route=GenerationRoute.API, provider=ImageProvider.GEMINI, model="gemini-x-image")
+    gen = gs.make_api_client(settings, env={"GEMINI_API_KEY": "k"}, http=http, client=fake)
+    gen.generate(gs.GenerationRequest("pose", (ref,)))
+    assert fake.calls == [] and ":generateContent" in http.calls[0]["url"]
+    gen.generate(gs.GenerationRequest("pose"))
+    assert fake.calls[0][0] == "generate" and fake.calls[0][1]["response_format"] == "b64_json"
+
+
+def test_openai_package_videos_are_polled_and_downloaded(ref: Path) -> None:
+    from animation_factory.core import openai_generation as oa
+
+    fake = FakeOpenAI(statuses=("queued", "in_progress", "completed"))
+    gen = oa.OpenAIStyleVideoGenerator(ImageProvider.OPENAI, "sora-2", fake, sleep=lambda _s: None)
+    data = gen.generate_video(gs.VideoRequest("walk", image=ref, duration_s=6))
+    assert data[4:8] == b"ftyp"
+    kind, call = fake.calls[0]
+    assert kind == "create" and call["seconds"] == "8" and call["size"] == "1280x720"  # 6 s is not offered: 8
+    assert call["input_reference"][1].startswith(b"\x89PNG")
+    assert [k for k, _ in fake.calls].count("retrieve") == 2
+    with_options = FakeOpenAI()
+    oa.OpenAIStyleVideoGenerator(
+        ImageProvider.OTHER, "m", with_options, options={"motion": "{prompt}", "fps": 24}, sleep=lambda _s: None
+    ).generate_video(gs.VideoRequest("walk", image=ref))
+    assert with_options.calls[0][1]["extra_body"] == {"motion": "walk", "fps": 24}
+    failed = FakeOpenAI(statuses=("queued", "failed"))
+    with pytest.raises(gs.GenerationError, match="too busy"):
+        oa.OpenAIStyleVideoGenerator(ImageProvider.OPENAI, "sora-2", failed, sleep=lambda _s: None).generate_video(
+            gs.VideoRequest("walk", image=ref)
+        )
+
+
+def test_video_source_api_service_uses_its_own_provider(tmp_path: Path) -> None:
+    settings = GenerationSettings(video_source=VideoSource.OPENAI_STYLE, video_provider=ImageProvider.XAI, video_model="grok-video")
+    gen = gs.make_video_generator(settings, tmp_path, env={"XAI_API_KEY": "k"})
+    assert gen.provider is ImageProvider.XAI and gen.model == "grok-video"
+    with pytest.raises(gs.GenerationError, match="XAI_API_KEY"):
+        gs.make_video_generator(settings, tmp_path, env={})
+
+
+def test_model_lists_keep_picture_or_video_models() -> None:
+    from animation_factory.core import openai_generation as oa
+
+    fake = FakeOpenAI(models=("gpt-image-2.6-flare", "gpt-5", "sora-2", "dall-e-3"))
+    assert oa.OpenAIStyleImageGenerator(ImageProvider.OPENAI, "m", fake).list_models() == ["dall-e-3", "gpt-image-2.6-flare"]
+    assert oa.OpenAIStyleVideoGenerator(ImageProvider.OPENAI, "m", fake).list_models() == ["sora-2"]
+    odd = FakeOpenAI(models=("house-model-a",))
+    assert oa.OpenAIStyleImageGenerator(ImageProvider.OTHER, "m", odd).list_models() == ["house-model-a"]
 
 
 def test_browser_route_uses_a_dedicated_profile(tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ The model is always your choice:
 | Choice | What you need |
 | --- | --- |
 | **Gemini website** (default) | The Google account signed in to Komaya's browser must be on a Google AI plan. Free accounts are told to upgrade, and Komaya shows that instead of retrying. |
+| **API service** | Any OpenAI-style service through the OpenAI package: OpenAI (Sora), Google Gemini, xAI, or **Other** with its web address. The service's key (see below) and a video model (Load models lists them). The first frame is fitted to the video's size. OpenAI offers 4, 8 or 12 seconds, so a 6-second clip is made as 8. |
 | **Veo API** | `GEMINI_API_KEY` for a project with billing, and a Veo model (Load models lists them). |
 | **fal.ai** | `FAL_KEY`, and any fal.ai image-to-video endpoint id, such as `kling/v4.5-preview/image-to-video` (Kling 4.5 Preview, the quick pick). fal.ai bills per second of video. |
 | **MCP server** | A server command (started on this computer) or an `https://` address, and the tool that makes videos (Load tools lists them). A token for servers that need one, such as Hugging Face, is read from `KOMAYA_MCP_TOKEN`. |
@@ -52,7 +53,20 @@ AnimeGen I2V has no hosted API yet, and its demo Space does not have MCP
 turned on. A copy of the Space with `mcp_server=True` would work through the
 MCP route. Komaya never runs models on your own computer.
 
-OpenAI has no video route.
+## Drawing with an API
+
+With **Draw characters and frames with: API**, pictures are made through the
+OpenAI package by the **Service** you pick, with the model you type or pick
+from **Load models**:
+
+| Service | Key (environment variable) | Notes |
+| --- | --- | --- |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL` points it at a gateway if you use one. |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Pictures with reference images use Google's own connection: its OpenAI-style address takes words only. |
+| xAI | `XAI_API_KEY` | |
+| Other | `OPENAI_COMPATIBLE_API_KEY` | Enter the service's web address (usually ending in `/v1`). |
+
+Paste keys in Settings, **API keys** (saved encrypted; the unlock key stays in the system keychain), or set the environment variables, which are used first.
 
 Komaya keeps the video next to the frames, in
 `working/generated/<character>/<animation>/`:

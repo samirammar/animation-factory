@@ -17,6 +17,18 @@ Files, for a map called "Temple" (slug ``temple``):
   ``sample_level.tscn``. Copy the ``tilesets`` folder into the Godot project's
   main folder; the files point to ``res://tilesets/temple/``.
 
+Two extras, on by default, each drawn as its own picture:
+
+- Background layers: ``far.png`` (sky and horizon) and ``middle.png``
+  (things standing on the screen colour) in the working folder; the cut
+  layers and ``background.tscn`` (one repeating Parallax2D per layer) in
+  ``exports/tilesets/temple/background/``.
+- Props: ``props.png`` (objects in a row) and ``props_cut.png``; one PNG and
+  one scene per prop in ``exports/tilesets/temple/props/``.
+
+``scene_preview.png`` puts blocks, layers and props together. A failed extra
+does not lose the blocks: it is reported in ``MapResult.problems``.
+
 No Flet imports.
 """
 
@@ -33,7 +45,7 @@ from pathlib import Path
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..processing import godot_tileset, tile_maker
+from ..processing import godot_scenery, godot_tileset, scenery, tile_maker
 from ..processing.background import SCREEN_COLORS
 from ..processing.errors import FrameDetectionError
 from ..processing.image_loader import ImageLoadError, inspect_image
@@ -51,6 +63,16 @@ MARKED_NAME = "drawing_cut.png"
 SAMPLE_NAME = "sample_level.png"
 INFO_NAME = "tiles.json"
 DEFAULT_TILE = 32
+FAR_NAME = "far.png"
+MIDDLE_NAME = "middle.png"
+PROPS_NAME = "props.png"
+PROPS_MARKED_NAME = "props_cut.png"
+PREVIEW_NAME = "scene_preview.png"
+SCREEN_HEIGHT = 720
+FAR_SCROLL = 0.15
+MIDDLE_SCROLL = 0.45
+MIDDLE_SHARE = 0.42  # middle layer height, share of the screen
+GROUND_SHARE = 0.8  # where the middle layer stands, share of the screen from the top
 
 Log = Callable[[str], None]
 
@@ -73,6 +95,12 @@ class MapRecipe(BaseModel):
     # Project-relative images whose art style the blocks should match (a character's look).
     style_references: list[str] = Field(default_factory=list)
     file: str | None = None  # the user's own drawing, project-relative
+    make_background: bool = True
+    far_scenery: str = Field(default="", max_length=400)
+    middle_scenery: str = Field(default="", max_length=400)
+    make_props: bool = True
+    props: str = Field(default="", max_length=400)  # names, separated by commas
+    prop_height: int = Field(default=3, ge=1, le=8)  # the tallest prop, in blocks
 
     @field_validator("screen_color")
     @classmethod
@@ -98,6 +126,11 @@ class MapRecipe(BaseModel):
     def slug(self) -> str:
         return slugify(self.name, fallback="map")
 
+    @property
+    def prop_names(self) -> list[str]:
+        names = [part.strip() for part in self.props.replace("\n", ",").split(",")]
+        return [name for name in names if name][: scenery.MAX_PROPS]
+
 
 @dataclass
 class MapResult:
@@ -112,6 +145,12 @@ class MapResult:
     origin: str  # "file", "earlier" or "generated"
     tries: int = 1
     notes: list[str] = field(default_factory=list)
+    background: Path | None = None  # background.tscn
+    layers: dict[str, Path] = field(default_factory=dict)  # "far"/"middle" → PNG
+    props: dict[str, Path] = field(default_factory=dict)  # prop file name → PNG
+    props_marked: Path | None = None
+    preview: Path | None = None
+    problems: list[str] = field(default_factory=list)  # extras that could not be made
 
     @property
     def export_folder(self) -> Path:
@@ -122,7 +161,21 @@ class MapResult:
         text = f"12 building blocks of {self.recipe.tile_size} px from {where}"
         if self.origin == "generated" and self.tries > 1:
             text += f" (drawing {self.tries} was the first that could be cut)"
-        return text + "."
+        text += "."
+        if self.layers:
+            text += f" {len(self.layers)} background layers."
+        if self.props:
+            text += f" {len(self.props)} props."
+        return text
+
+    def headline(self) -> str:
+        parts = ["12 building blocks"]
+        if self.layers:
+            parts.append("background layers")
+        if self.props:
+            parts.append(f"{len(self.props)} props")
+        joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+        return joined + " ready for Godot."
 
 
 # ------------------------------------------------------------------ paths
@@ -243,6 +296,91 @@ def tiles_prompt(recipe: MapRecipe, color: str) -> str:
     parts.append(
         f"Background: plain flat pure {name} {color} everywhere around the two pieces, no gradient, "
         f"nothing else in the image. Do not use {name} anywhere on the pieces."
+    )
+    return "\n\n".join(parts)
+
+
+def _style_lines(recipe: MapRecipe) -> list[str]:
+    parts = ["Generate an image."]
+    if recipe.style_references:
+        parts.append(
+            "The attached image shows a character from the same game. Match its art style, outline "
+            "thickness, shading and colour palette. Do not draw the character."
+        )
+    return parts
+
+
+def _place(recipe: MapRecipe) -> str:
+    return recipe.place.strip().rstrip(".") or recipe.name
+
+
+def far_prompt(recipe: MapRecipe) -> str:
+    """The far layer: a wide, soft painting of the sky and the horizon."""
+    view = recipe.far_scenery.strip().rstrip(".") or f"the sky and the far horizon of {_place(recipe)}"
+    parts = _style_lines(recipe)
+    parts.append(f"A wide 16:9 background painting for a 2D side-scrolling platformer level set in {_place(recipe)}.")
+    parts.append(
+        f"Show only what is far away: {view}. The bottom third is the far ground fading into haze; "
+        "nothing stands close to the viewer."
+    )
+    parts.append(
+        "Soft, slightly hazy colours with lower contrast than the foreground, so a character stays easy "
+        "to see in front of it. Straight side view. The left and right edges continue into each other, "
+        "with nothing large cut off at either edge."
+    )
+    if recipe.style_prompt.strip():
+        parts.append(f"Art style: {recipe.style_prompt.strip().rstrip('.')}.")
+    parts.append("No characters, no text, no frame, no border, no ground blocks or platforms.")
+    return "\n\n".join(parts)
+
+
+def middle_prompt(recipe: MapRecipe, color: str) -> str:
+    """The middle layer: things standing on the bottom edge, on the screen colour."""
+    name = SCREEN_COLORS.get(color, color)
+    things = recipe.middle_scenery.strip().rstrip(".") or f"buildings, trees and rocks that belong in {_place(recipe)}"
+    parts = _style_lines(recipe)
+    parts.append(f"A wide 16:9 background layer for a 2D side-scrolling platformer level set in {_place(recipe)}.")
+    parts.append(
+        f"Draw a row of {things}, all standing on the bottom edge of the image, at different heights, "
+        "with clear gaps of empty background between them. Leave empty background at the left and right "
+        "edges too."
+    )
+    parts.append(
+        "They are in the middle distance: slightly hazy colours, a little less detail and contrast than "
+        "the foreground. Straight side view, flat, no perspective."
+    )
+    if recipe.style_prompt.strip():
+        parts.append(f"Art style: {recipe.style_prompt.strip().rstrip('.')}.")
+    parts.append(
+        f"Background: plain flat pure {name} {color} everywhere else, including the sky, no gradient, no "
+        f"ground strip, no shadows, no characters, no text. Do not use {name} anywhere on the things drawn."
+    )
+    return "\n\n".join(parts)
+
+
+def props_prompt(recipe: MapRecipe, color: str) -> str:
+    """Props: separate objects in one row, drawn to scale, on the screen colour."""
+    name = SCREEN_COLORS.get(color, color)
+    names = recipe.prop_names
+    parts = _style_lines(recipe)
+    parts.append(f"Game art for a 2D side-scrolling platformer level set in {_place(recipe)}.")
+    if names:
+        listed = "; ".join(f"{number}. {item}" for number, item in enumerate(names, start=1))
+        parts.append(f"Draw these {len(names)} separate objects in one row, left to right, in this order: {listed}.")
+    else:
+        parts.append(
+            "Draw five separate objects that belong in this place, in one row, such as a wall torch, a statue, "
+            "a pot and a plant."
+        )
+    parts.append(
+        "Each object stands upright, seen straight from the side, drawn to scale with the others. Wide empty "
+        "space between them so none touch or overlap. Each one is complete, nothing cut off."
+    )
+    if recipe.style_prompt.strip():
+        parts.append(f"Art style: {recipe.style_prompt.strip().rstrip('.')}.")
+    parts.append(
+        f"Background: plain flat pure {name} {color} everywhere around the objects, no gradient, no floor, no "
+        f"shadows, no characters, no text. Do not use {name} anywhere on the objects."
     )
     return "\n\n".join(parts)
 
@@ -401,7 +539,7 @@ def run_map(
         },
     )
     say(f"Saved the Godot TileSet {tileset.name} and a sample level.")
-    return MapResult(
+    result = MapResult(
         recipe=recipe,
         drawing=drawing,
         marked=folder / MARKED_NAME,
@@ -414,6 +552,189 @@ def run_map(
         tries=used,
         notes=list(cut.notes),
     )
+    refs = tuple(base / ref for ref in recipe.style_references[:1] if (base / ref).is_file())
+    extras = _Extras(folder, out, res, refs, generator, not fresh, tries, say, cancel_event)
+    if recipe.make_background:
+        _make_background(recipe, extras, result)
+    if recipe.make_props:
+        _make_props(recipe, extras, result)
+    if result.layers or result.props:
+        _save_png(folder / PREVIEW_NAME, scene_preview(result, cut.tiles))
+        result.preview = folder / PREVIEW_NAME
+    say("Saved everything for Godot.")
+    return result
+
+
+# ----------------------------------------------------------------- extras
+
+
+@dataclass
+class _Extras:
+    folder: Path
+    out: Path
+    res: str
+    refs: tuple[Path, ...]
+    generator: ImageGenerator | None
+    reuse: bool
+    tries: int
+    say: Log
+    cancel_event: threading.Event | None
+
+
+def _draw_extra(extras: _Extras, name: str, prompt: str, label: str, check: Callable[[Image.Image], object]):
+    """Draw (or reuse) one extra picture and return ``check(picture)``, drawing again if it fails."""
+    path = extras.folder / name
+    last: FrameDetectionError | None = None
+    for attempt in range(1, extras.tries + 1):
+        _check(extras.cancel_event)
+        if extras.reuse and attempt == 1 and path.is_file():
+            extras.say(f"{label}: reusing the drawing made earlier.")
+        else:
+            if extras.generator is None:
+                raise GenerationError(f"{label}: not drawn yet, and drawing is off.")
+            if attempt == 1:
+                extras.say(f"{label}: asking for the drawing…")
+            else:
+                extras.say(f"{label}: asking for a new drawing (try {attempt} of {extras.tries})…")
+            png = generate_with_retries(extras.generator, GenerationRequest(prompt, extras.refs), 1)
+            _archive(path)
+            atomic_write_bytes(path, png)
+        _check(extras.cancel_event)
+        extras.say(f"{label}: cutting the drawing…")
+        with Image.open(path) as image:
+            image.load()
+            try:
+                return check(image)
+            except FrameDetectionError as exc:
+                last = exc
+                extras.say(f"{label}: that drawing could not be used: {exc}")
+    raise FrameDetectionError(f"none of the drawings could be used. Last problem: {last}")
+
+
+def _clear_pictures(folder: Path, *suffixes: str) -> None:
+    """Remove pictures and scenes Komaya wrote here before (the folder is Komaya's own)."""
+    if folder.is_dir():
+        for path in folder.iterdir():
+            if path.is_file() and path.suffix.lower() in suffixes:
+                path.unlink()
+
+
+def _make_background(recipe: MapRecipe, extras: _Extras, result: MapResult) -> None:
+    middle_height = round(SCREEN_HEIGHT * MIDDLE_SHARE)
+    try:
+        far = _draw_extra(
+            extras, FAR_NAME, far_prompt(recipe), "Background (far)",
+            lambda image: scenery.far_layer(image, SCREEN_HEIGHT),
+        )
+        middle = _draw_extra(
+            extras, MIDDLE_NAME, middle_prompt(recipe, screen_color_for(recipe)), "Background (middle)",
+            lambda image: scenery.middle_layer(image, middle_height),
+        )
+    except (FrameDetectionError, GenerationError) as exc:
+        problem = f"The background layers could not be made: {exc}"
+        result.problems.append(problem)
+        extras.say(problem)
+        return
+    for note in far.notes + middle.notes:
+        extras.say(note)
+    folder = extras.out / "background"
+    folder.mkdir(parents=True, exist_ok=True)
+    layers = {"far": far, "middle": middle}
+    specs = []
+    for key, layer in layers.items():
+        path = folder / f"{key}.png"
+        _save_png(path, layer.image)
+        result.layers[key] = path
+        width, height = layer.size
+        top = 0 if key == "far" else round(SCREEN_HEIGHT * GROUND_SHARE) - height
+        scroll = FAR_SCROLL if key == "far" else MIDDLE_SCROLL
+        specs.append(godot_scenery.LayerSpec(key.title(), f"{extras.res}/background/{path.name}", width, height, scroll, top))
+    scene = folder / "background.tscn"
+    atomic_write_text(scene, godot_scenery.build_background_scene(specs))
+    result.background = scene
+    extras.say("Background: saved two repeating layers and background.tscn.")
+
+
+def _prop_files(recipe: MapRecipe, count: int) -> tuple[list[str], str | None]:
+    names = recipe.prop_names
+    note = None
+    if names and len(names) != count:
+        note = f"Asked for {len(names)} props but found {count}, so they are numbered."
+    if not names or len(names) != count:
+        names = [f"prop {number}" for number in range(1, count + 1)]
+    files, seen = [], set()
+    for number, name in enumerate(names, start=1):
+        stem = slugify(name, fallback=f"prop-{number}")
+        while stem in seen:
+            stem = f"{stem}-{number}"
+        seen.add(stem)
+        files.append(stem)
+    return files, note
+
+
+def _make_props(recipe: MapRecipe, extras: _Extras, result: MapResult) -> None:
+    tallest = recipe.prop_height * recipe.tile_size
+    try:
+        cut = _draw_extra(
+            extras, PROPS_NAME, props_prompt(recipe, screen_color_for(recipe)), "Props",
+            lambda image: scenery.cut_props(image, tallest),
+        )
+    except (FrameDetectionError, GenerationError) as exc:
+        problem = f"The props could not be made: {exc}"
+        result.problems.append(problem)
+        extras.say(problem)
+        return
+    files, note = _prop_files(recipe, len(cut.props))
+    for line in cut.notes + ([note] if note else []):
+        result.notes.append(line)
+        extras.say(line)
+    with Image.open(extras.folder / PROPS_NAME) as image:
+        image.load()
+        marked = scenery.mark_props(image, cut)
+    _save_png(extras.folder / PROPS_MARKED_NAME, marked)
+    result.props_marked = extras.folder / PROPS_MARKED_NAME
+    folder = extras.out / "props"
+    folder.mkdir(parents=True, exist_ok=True)
+    _clear_pictures(folder, ".png", ".tscn")
+    for stem, prop in zip(files, cut.props):
+        path = folder / f"{stem}.png"
+        _save_png(path, prop.image)
+        width, height = prop.image.size
+        atomic_write_text(
+            folder / f"{stem}.tscn",
+            godot_scenery.build_prop_scene(f"{extras.res}/props/{path.name}", stem, width, height),
+        )
+        result.props[stem] = path
+    extras.say(f"Props: saved {len(cut.props)} props, each with its own scene.")
+
+
+def scene_preview(result: MapResult, tiles: dict[str, Image.Image]) -> Image.Image:
+    """One screen of the level: the layers, a strip of ground and the props standing on it."""
+    width, height = godot_scenery.SCREEN_WIDTH, SCREEN_HEIGHT
+    canvas = Image.new("RGBA", (width, height), (36, 40, 56, 255))
+    ground = round(height * GROUND_SHARE)
+    for key in ("far", "middle"):
+        path = result.layers.get(key)
+        if path is None:
+            continue
+        with Image.open(path) as opened:
+            layer = opened.convert("RGBA")
+        top = 0 if key == "far" else ground - layer.height
+        for left in range(0, width, layer.width):
+            canvas.alpha_composite(layer, (left, top))
+    size = result.recipe.tile_size
+    for row, top in enumerate(range(ground, height, size)):
+        tile = tiles["top" if row == 0 else "middle"].convert("RGBA")
+        for left in range(0, width, size):
+            canvas.alpha_composite(tile, (left, top))
+    if result.props:
+        step = width / (len(result.props) + 1)
+        for number, path in enumerate(result.props.values(), start=1):
+            with Image.open(path) as opened:
+                prop = opened.convert("RGBA")
+            left = round(step * number - prop.width / 2)
+            canvas.alpha_composite(prop, (max(0, min(width - prop.width, left)), max(0, ground - prop.height)))
+    return canvas.convert("RGB")
 
 
 __all__ = [
@@ -424,6 +745,10 @@ __all__ = [
     "MapResult",
     "SavedMap",
     "export_folder",
+    "far_prompt",
+    "middle_prompt",
+    "props_prompt",
+    "scene_preview",
     "import_drawing",
     "list_maps",
     "recipe_path",

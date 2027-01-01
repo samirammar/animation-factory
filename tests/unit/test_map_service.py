@@ -56,7 +56,13 @@ def project(manager, tmp_path: Path):
 
 
 def _recipe(**changes) -> MapRecipe:
-    data = {"name": "Temple", "place": "an ancient sandstone temple", "tile_size": 32}
+    data = {
+        "name": "Temple",
+        "place": "an ancient sandstone temple",
+        "tile_size": 32,
+        "make_background": False,
+        "make_props": False,
+    }
     data.update(changes)
     return MapRecipe(**data)
 
@@ -123,7 +129,7 @@ def test_run_draws_cuts_and_writes_godot_files(project) -> None:
     assert 'path="res://tilesets/temple/temple.tres"' in result.scene.read_text(encoding="utf-8")
     info = json.loads((result.drawing.parent / "tiles.json").read_text(encoding="utf-8"))
     assert info["tile_size"] == 32 and info["origin"] == "generated"
-    assert [phase_for(line) for line in lines if phase_for(line)] == ["draw", "cut", "tiles", "godot", "godot"]
+    assert [phase_for(line) for line in lines if phase_for(line)] == ["draw", "cut", "tiles", "tiles", "tiles", "godot"]
 
 
 def test_a_drawing_that_cannot_be_cut_is_drawn_again(project) -> None:
@@ -215,5 +221,89 @@ def test_phases_follow_the_log() -> None:
     assert phase_for("Asking for a new drawing (try 2 of 3)…") == "draw"
     assert phase_for("Cutting the drawing into building blocks…") == "cut"
     assert phase_for("Cut 12 building blocks of 32 × 32 px: 9 from the ground block, 3 from the platform.") == "tiles"
-    assert phase_for("Writing the blocks and the Godot files…") == "godot"
+    assert phase_for("Writing the blocks and the Godot files…") == "tiles"
+    assert phase_for("Saved the Godot TileSet temple.tres and a sample level.") == "tiles"
+    assert phase_for("Background (far): asking for the drawing…") == "scenery"
+    assert phase_for("Background (middle): that drawing could not be used: x") == "scenery"
+    assert phase_for("Props: cutting the drawing…") == "props"
+    assert phase_for("The props could not be made: x") == "props"
+    assert phase_for("Saved everything for Godot.") == "godot"
     assert phase_for("Something else") is None
+
+
+# ------------------------------------------------------------------ extras
+
+from test_scenery import far_drawing, middle_drawing, props_drawing  # noqa: E402
+
+NAMES = "wall torch, statue, vase, palm"
+
+
+def _full(**changes) -> MapRecipe:
+    return _recipe(make_background=True, make_props=True, props=NAMES, **changes)
+
+
+def test_recipe_reads_prop_names() -> None:
+    assert _full().prop_names == ["wall torch", "statue", "vase", "palm"]
+    assert _recipe(props=" a,\n b ,, c ").prop_names == ["a", "b", "c"]
+    assert MapRecipe(name="Old", place="x").make_background  # old saved maps get the extras too
+
+
+def test_extra_prompts_say_what_each_layer_is() -> None:
+    recipe = _full(far_scenery="pyramids under an evening sky", middle_scenery="broken columns")
+    far = map_service.far_prompt(recipe)
+    assert "pyramids under an evening sky" in far and "16:9" in far and "continue into each other" in far
+    middle = map_service.middle_prompt(recipe, "#FF00FF")
+    assert "broken columns" in middle and "magenta #FF00FF" in middle and "gaps" in middle
+    props = map_service.props_prompt(recipe, "#00FF00")
+    assert "1. wall torch; 2. statue; 3. vase; 4. palm" in props and "to scale" in props
+    assert "five separate objects" in map_service.props_prompt(_recipe(), "#00FF00")
+
+
+def test_run_makes_background_layers_and_props(project) -> None:
+    generator = FakeGenerator(drawing(), far_drawing(), middle_drawing(), props_drawing())
+    lines: list[str] = []
+    result = map_service.run_map(project, _full(screen_color="#00FF00"), generator, log=lines.append)
+    assert len(generator.requests) == 4
+    assert result.problems == []
+    assert set(result.layers) == {"far", "middle"}
+    far = Image.open(result.layers["far"])
+    middle = Image.open(result.layers["middle"])
+    assert far.height == map_service.SCREEN_HEIGHT
+    assert middle.height == round(map_service.SCREEN_HEIGHT * map_service.MIDDLE_SHARE)
+    scene = result.background.read_text()
+    assert "Parallax2D" in scene and "res://tilesets/temple/background/far.png" in scene
+    assert list(result.props) == ["wall-torch", "statue", "vase", "palm"]
+    out = result.export_folder / "props"
+    assert (out / "wall-torch.tscn").read_text().count("res://tilesets/temple/props/wall-torch.png") == 1
+    tallest = max(Image.open(path).height for path in result.props.values())
+    assert tallest == 3 * 32
+    assert result.preview is not None and Image.open(result.preview).size == (1280, 720)
+    assert result.props_marked.is_file()
+    assert result.headline() == "12 building blocks, background layers and 4 props ready for Godot."
+    assert lines[-1] == "Saved everything for Godot."
+
+
+def test_a_failed_extra_keeps_the_blocks_and_the_other_extra(project) -> None:
+    empty = Image.new("RGB", (1024, 576), (0, 255, 0))
+    generator = FakeGenerator(drawing(), far_drawing(), empty, empty, props_drawing())
+    result = map_service.run_map(project, _full(screen_color="#00FF00"), generator, attempts=2)
+    assert result.tileset.is_file()
+    assert result.layers == {} and result.background is None
+    assert len(result.problems) == 1 and "background layers could not be made" in result.problems[0]
+    assert len(result.props) == 4
+
+
+def test_wrong_prop_count_numbers_them(project) -> None:
+    generator = FakeGenerator(drawing(), props_drawing())
+    recipe = _recipe(make_props=True, props="torch, statue")
+    result = map_service.run_map(project, recipe, generator)
+    assert list(result.props) == ["prop-1", "prop-2", "prop-3", "prop-4"]
+    assert any("Asked for 2 props but found 4" in note for note in result.notes)
+
+
+def test_rerun_reuses_the_extra_drawings(project) -> None:
+    map_service.run_map(project, _full(), FakeGenerator(drawing(), far_drawing(), middle_drawing(), props_drawing()))
+    again = FakeGenerator()
+    result = map_service.run_map(project, _full(), again, fresh=False)
+    assert again.requests == []
+    assert len(result.props) == 4 and len(result.layers) == 2

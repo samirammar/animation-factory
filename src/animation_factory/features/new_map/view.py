@@ -23,6 +23,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from ...core import map_service
+from ...core.game_plan import PLACES, Place
 from ...core.generation_service import GenerationError, make_generator
 from ...core.map_service import MapCancelled, MapRecipe, MapResult
 from ...core.models import Project
@@ -62,16 +63,19 @@ NO_CHARACTER = "none"
 SOURCE_CHOICES = (("generate", "Draw blocks"), ("file", "My drawing"))
 SIZE_CHOICES = (("16", "16"), ("32", "32"), ("48", "48"), ("64", "64"))
 
-# Quick starts: (button, place)
-PRESETS: tuple[tuple[str, str], ...] = (
-    ("Temple", "an ancient Egyptian temple: big sandstone blocks with carved lines and a gold trim on top"),
-    ("Desert", "open desert: packed golden sand with small pebbles, a soft sandy top edge"),
-    ("Tomb", "a dark royal tomb: worn grey limestone bricks with faded blue and red painted bands"),
-    ("Palace", "a pharaoh's palace: polished white stone with lapis blue tiles along the top"),
-    ("Riverbank", "the bank of the Nile: dark wet mud with reeds' roots, a green grassy top edge"),
+# Quick starts: the ready places Make a game uses too.
+Preset = Place
+PRESETS: tuple[Place, ...] = PLACES
+PROP_HEIGHTS = (("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"))
+PHASES = (
+    ("draw", "Drawing"),
+    ("cut", "Cut"),
+    ("tiles", "Blocks"),
+    ("scenery", "Background"),
+    ("props", "Props"),
+    ("godot", "Godot"),
 )
-PHASES = (("draw", "Drawing"), ("cut", "Cut"), ("tiles", "Blocks"), ("godot", "Godot"))
-WAITING_PHASES = ("draw", "cut")
+WAITING_PHASES = ("draw", "cut", "scenery", "props")
 
 
 # ------------------------------------------------------------------ draft
@@ -87,6 +91,12 @@ class MapDraft:
     style_character: str = NO_CHARACTER  # character id whose look the blocks match
     source: str = "generate"  # or "file"
     file: str | None = None  # project-relative
+    make_background: bool = True
+    far: str = ""
+    middle: str = ""
+    make_props: bool = True
+    props: str = ""
+    prop_height: int = 3  # the tallest prop, in blocks
 
 
 _DRAFTS: dict[str, MapDraft] = {}
@@ -136,6 +146,12 @@ def draft_to_recipe(project: Project, draft: MapDraft) -> MapRecipe:
             screen_color=draft.screen,
             style_references=list(character.reference_images[:1]) if character else [],
             file=draft.file if draft.source == "file" else None,
+            make_background=draft.make_background,
+            far_scenery=draft.far.strip(),
+            middle_scenery=draft.middle.strip(),
+            make_props=draft.make_props,
+            props=draft.props.strip(),
+            prop_height=draft.prop_height,
         )
     except ValidationError as exc:
         first = exc.errors()[0]
@@ -156,6 +172,12 @@ def recipe_to_draft(project: Project, recipe: MapRecipe) -> MapDraft:
         style_character=character.id if character else NO_CHARACTER,
         source="file" if recipe.file else "generate",
         file=recipe.file,
+        make_background=recipe.make_background,
+        far=recipe.far_scenery,
+        middle=recipe.middle_scenery,
+        make_props=recipe.make_props,
+        props=recipe.props,
+        prop_height=recipe.prop_height,
     )
 
 
@@ -169,14 +191,20 @@ def size_note(project: Project, tile_size: int) -> str:
 
 def phase_for(message: str) -> str | None:
     """Which step a map log line belongs to."""
+    if message.startswith(("Background", "The background layers", "Far layer", "Middle layer")):
+        return "scenery"
+    if message.startswith(("Props", "The props", "Asked for", "Kept the")):
+        return "props"
+    if message.startswith("Saved everything"):
+        return "godot"
     if message.startswith(("Asking for", "Reusing the drawing", "Using the drawing", "That drawing could not")):
         return "draw"
     if message.startswith("Cutting the drawing"):
         return "cut"
-    if message.startswith("Cut ") and "building blocks" in message:
+    if message.startswith(("Writing the blocks", "Saved the Godot")) or (
+        message.startswith("Cut ") and "building blocks" in message
+    ):
         return "tiles"
-    if message.startswith(("Writing the blocks", "Saved the Godot")):
-        return "godot"
     return None
 
 
@@ -251,7 +279,7 @@ class NewMapView:
             content=ft.Column(controls=[self.phase_row, self.status_text, self.progress], spacing=10, tight=True),
         )
         self.result_card = ft.Container(visible=False)
-        self.generate_button = primary_button("Make blocks", icon=ft.Icons.GRID_VIEW_OUTLINED, on_click=self._on_generate)
+        self.generate_button = primary_button("Make map", icon=ft.Icons.GRID_VIEW_OUTLINED, on_click=self._on_generate)
         self.stop_button = secondary_button(
             "Stop", icon=ft.Icons.STOP_CIRCLE_OUTLINED, on_click=self._on_stop, disabled=True
         )
@@ -273,13 +301,19 @@ class NewMapView:
             )
         header = page_header(
             "New map",
-            "Describe the place. Komaya draws its building blocks, cuts them into tiles and makes a Godot TileSet.",
+            "Describe the place. Komaya draws its building blocks, a background and props, ready for Godot.",
             actions=[self.save_button, self.stop_button, self.generate_button],
         )
         main = ft.Column(
             expand=True,
             spacing=14,
-            controls=[self.error_text, self._build_place_card(draft), self.progress_card, self.result_card],
+            controls=[
+                self.error_text,
+                self._build_place_card(draft),
+                self._build_extras_card(draft),
+                self.progress_card,
+                self.result_card,
+            ],
         )
         body = ft.Row(
             controls=[main, self._build_inspector(project, draft)],
@@ -314,9 +348,10 @@ class NewMapView:
         )
         presets = ft.Row(
             spacing=6,
+            wrap=True,
             controls=[
                 ft.Text("Quick start", size=12, color=COLORS.text_dim),
-                *[compact_text_button(label, on_click=partial(self._on_preset, label, place)) for label, place in PRESETS],
+                *[compact_text_button(preset.label, on_click=partial(self._on_preset, preset)) for preset in PRESETS],
             ],
         )
         self.source_control = segmented_control(options=SOURCE_CHOICES, selected=draft.source, on_change=self._on_source)
@@ -355,6 +390,76 @@ class NewMapView:
                 vertical_alignment=ft.CrossAxisAlignment.END,
             ),
             self.file_row,
+        )
+
+    def _build_extras_card(self, draft: MapDraft) -> ft.Control:
+        self.background_check = ft.Checkbox(
+            label="Background layers",
+            value=draft.make_background,
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=13, color=COLORS.text),
+            on_change=self._on_make_background,
+        )
+        self.far_field = styled_text_field(
+            label="Far away",
+            value=draft.far,
+            hint_text="Sand dunes and distant pyramids under an evening sky",
+            on_change=partial(self._on_text, "far"),
+            expand=True,
+        )
+        self.middle_field = styled_text_field(
+            label="In the middle",
+            value=draft.middle,
+            hint_text="Broken temple columns and palm trees",
+            on_change=partial(self._on_text, "middle"),
+            expand=True,
+        )
+        self.props_check = ft.Checkbox(
+            label="Props",
+            value=draft.make_props,
+            active_color=COLORS.accent,
+            label_style=ft.TextStyle(size=13, color=COLORS.text),
+            on_change=self._on_make_props,
+        )
+        self.props_field = styled_text_field(
+            label="Which props (separate them with commas)",
+            value=draft.props,
+            hint_text="wall torch, statue, clay vase, potted palm",
+            on_change=partial(self._on_text, "props"),
+            expand=True,
+        )
+        self.prop_height_control = segmented_control(
+            options=PROP_HEIGHTS, selected=str(draft.prop_height), on_change=self._on_prop_height
+        )
+        self.background_fields = ft.Column(
+            spacing=8, tight=True, visible=draft.make_background, controls=[self.far_field, self.middle_field]
+        )
+        self.props_fields = ft.Row(
+            spacing=16,
+            visible=draft.make_props,
+            vertical_alignment=ft.CrossAxisAlignment.END,
+            controls=[
+                self.props_field,
+                ft.Column(
+                    spacing=6,
+                    tight=True,
+                    controls=[ft.Text("Tallest prop (blocks)", size=12, color=COLORS.text_muted), self.prop_height_control],
+                ),
+            ],
+        )
+        return self._card(
+            ft.Text("Background and props", size=14, weight=ft.FontWeight.W_600, color=COLORS.text),
+            ft.Text(
+                "Each is one more drawing. The background has two layers that scroll at different speeds "
+                "behind the level; props are separate things to place, like torches and statues.",
+                size=12,
+                color=COLORS.text_dim,
+            ),
+            self.background_check,
+            self.background_fields,
+            self.props_check,
+            self.props_fields,
+            spacing=10,
         )
 
     def _saved_sample(self) -> Path | None:
@@ -444,9 +549,9 @@ class NewMapView:
             ),
             section("Style", self.style_field),
             section(
-                "Background",
+                "Screen color",
                 self.screen_control,
-                note="The flat color the blocks are drawn on, then removed. Auto picks one the place's colors don't use.",
+                note="The flat color the blocks and props are drawn on, then removed. Auto picks one the place's colors don't use.",
             ),
             section(
                 "Made with",
@@ -519,15 +624,38 @@ class NewMapView:
         assert self.draft is not None
         self.draft.style = event.control.value or ""
 
-    def _on_preset(self, label: str, place: str, _event: object = None) -> None:
+    def _on_preset(self, preset: Preset, _event: object = None) -> None:
         assert self.draft is not None
-        self.draft.place = place
-        self.place_field.value = place
+        self.draft.place = preset.place
+        self.place_field.value = preset.place
+        self.draft.far, self.draft.middle, self.draft.props = preset.far, preset.middle, preset.props
+        self.far_field.value, self.middle_field.value, self.props_field.value = preset.far, preset.middle, preset.props
         if not self.draft.name.strip():
-            self.draft.name = label
-            self.name_field.value = label
+            self.draft.name = preset.label
+            self.name_field.value = preset.label
         self._fill_preview_tile()
         self.app.page.update()
+
+    def _on_text(self, attribute: str, event: ft.Event[ft.TextField]) -> None:
+        assert self.draft is not None
+        setattr(self.draft, attribute, event.control.value or "")
+
+    def _on_make_background(self, event: ft.Event[ft.Checkbox]) -> None:
+        assert self.draft is not None
+        self.draft.make_background = bool(event.control.value)
+        self.background_fields.visible = self.draft.make_background
+        self.app.page.update()
+
+    def _on_make_props(self, event: ft.Event[ft.Checkbox]) -> None:
+        assert self.draft is not None
+        self.draft.make_props = bool(event.control.value)
+        self.props_fields.visible = self.draft.make_props
+        self.app.page.update()
+
+    def _on_prop_height(self, _event: object = None) -> None:
+        assert self.draft is not None
+        value = segmented_value(self.prop_height_control, str(self.draft.prop_height))
+        self.draft.prop_height = int(value or self.draft.prop_height)
 
     def _on_character(self, event: ft.Event[ft.Dropdown]) -> None:
         assert self.draft is not None and self.project is not None
@@ -630,7 +758,7 @@ class NewMapView:
         generator = None
         try:
             map_service.save_recipe(self.project, recipe)
-            if not recipe.file:
+            if not recipe.file or recipe.make_background or recipe.make_props:
                 generator = make_generator(settings, self.app.settings_store.data_dir)
         except (ProjectError, GenerationError) as exc:
             set_form_error(self.error_text, str(exc))
@@ -726,7 +854,7 @@ class NewMapView:
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
                     ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE, color=COLORS.success, size=18),
-                    ft.Text("12 building blocks ready for Godot.", size=13, color=COLORS.text, expand=True),
+                    ft.Text(result.headline(), size=13, color=COLORS.text, expand=True),
                     primary_button(
                         "Open the Godot files", icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                         on_click=partial(self._open_file, result.export_folder),
@@ -738,13 +866,36 @@ class NewMapView:
                 ],
             ),
             ft.Text(result.summary() + (" " + " ".join(result.notes) if result.notes else ""), size=13, color=COLORS.text_muted),
-            self._wide_picture(result.sample, "The sample level could not be shown."),
+            *[
+                ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    controls=[
+                        ft.Icon(ft.Icons.WARNING_AMBER_OUTLINED, color=COLORS.warning, size=18),
+                        ft.Text(problem + " Press Make map again to retry.", size=12, color=COLORS.warning, expand=True, selectable=True),
+                    ],
+                )
+                for problem in result.problems
+            ],
+            self._wide_picture(result.preview or result.sample, "The sample level could not be shown."),
             ft.Text("How to use them in Godot", size=13, weight=ft.FontWeight.W_600, color=COLORS.text),
             ft.Text(
                 "1. Copy the tilesets folder (it holds the folder " + slug + ") into your Godot project's main folder.\n"
                 "2. Open sample_level.tscn to see the blocks in a small level.\n"
                 "3. In your own level, add a TileMapLayer and pick " + result.tileset.name + " as its Tile Set, then "
-                "paint with the blocks. They are already solid; platforms can be jumped through from below.",
+                "paint with the blocks. They are already solid; platforms can be jumped through from below."
+                + (
+                    "\n4. Drag background/background.tscn into the level as its first child. Its layers repeat "
+                    "sideways and scroll slower than the level, so they look far away."
+                    if result.background
+                    else ""
+                )
+                + (
+                    "\n" + ("5" if result.background else "4") + ". Drag props from the props folder into the level. "
+                    "Each stands on the point where you drop it."
+                    if result.props
+                    else ""
+                ),
                 size=12,
                 color=COLORS.text_muted,
                 selectable=True,
@@ -776,6 +927,35 @@ class NewMapView:
                 ],
             ),
         ]
+        if result.props:
+            controls += [
+                ft.Divider(height=1, color=COLORS.border),
+                ft.Text("Props", size=13, weight=ft.FontWeight.W_600, color=COLORS.text),
+                ft.Row(
+                    spacing=10,
+                    wrap=True,
+                    controls=[
+                        ft.Column(
+                            spacing=2,
+                            tight=True,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                self._picture_tile(path, TILE_THUMB + 24),
+                                ft.Text(name.replace("-", " "), size=9, color=COLORS.text_dim),
+                            ],
+                        )
+                        for name, path in result.props.items()
+                    ],
+                ),
+            ]
+            if result.props_marked is not None:
+                controls.append(self._wide_picture(result.props_marked, "The props drawing could not be shown."))
+        if result.layers:
+            controls += [
+                ft.Divider(height=1, color=COLORS.border),
+                ft.Text("Background layers", size=13, weight=ft.FontWeight.W_600, color=COLORS.text),
+                *[self._wide_picture(path, f"The {key} layer could not be shown.") for key, path in result.layers.items()],
+            ]
         return self._card(*controls, spacing=12)
 
     def _wide_picture(self, path: Path, missing: str) -> ft.Control:
@@ -825,7 +1005,7 @@ async def _run_job(app: "FactoryApp", project: Project, job: MapJob, generator, 
     job.running = False
     job.notify()
     if job.result is not None and job.error is None:
-        app.show_snack(f"{job.recipe.name} blocks are ready", kind="success")
+        app.show_snack(f"{job.recipe.name} is ready", kind="success")
 
 
 __all__ = [

@@ -18,6 +18,7 @@ from ..core.project_manager import ProjectError, ProjectManager
 from ..features.characters.dialogs import AnimationDialog, CharacterDialog
 from ..features.characters.view import build_characters_view
 from ..features.dashboard.view import build_dashboard
+from ..features.feeling.view import FeelingView
 from ..features.frame_editor.view import FrameEditorView
 from ..features.frame_import.dialog import FrameImportDialog
 from ..features.godot_export.view import GodotExportView
@@ -182,6 +183,10 @@ class FactoryApp:
             view = NewMapView(self)
             self._view_cleanup = view.dispose
             return view.build()
+        if self.selected_section_id == "feeling":
+            view = FeelingView(self)
+            self._view_cleanup = view.dispose
+            return view.build()
         if self.selected_section_id == "animation_studio":
             view = AnimationStudioView(self)
             self._view_cleanup = view.dispose
@@ -262,6 +267,7 @@ class FactoryApp:
             "spritesheets",
             "godot_export",
             "new_map",
+            "feeling",
         ]
         sections = {section.id: section for section in NAV_SECTIONS}
 

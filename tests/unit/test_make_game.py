@@ -499,3 +499,56 @@ def test_feeling_words_are_plain() -> None:
     from animation_factory.features.make_game.view import friendly
 
     assert friendly("Feeling: adding sounds, music and effects…", "Rusty") == "Adding sounds, music and effects…"
+
+
+def test_fine_tuned_feeling_reaches_the_game(monkeypatch, project) -> None:
+    _fake_frames(monkeypatch, {"Idle": [_pose(110)] * 4})
+    game = _game()
+    _make_maps(project, game)
+    game.feel = game.feel.model_copy(
+        update={"sound_volume": 100, "music_volume": 0, "shake_strength": 100, "flames": False, "music_style": "dark"}
+    )
+    folder = game_service.write_game(project, project.characters[0], game).folder
+    feel = (folder / "scripts" / "feel.gd").read_text()
+    assert "const SOUND_VOLUME_DB := 5.0" in feel
+    assert "const MUSIC := false" in feel  # volume 0 is silent: no tune is made
+    assert not (folder / "sounds" / "music.wav").exists()
+    assert "const SHAKE_STRENGTH := 14.0" in feel and "const FLAMES := false" in feel and "const DUST := true" in feel
+    assert "__" not in feel
+    assert game_service.music_mood(game) == "dark"
+    game.feel = game.feel.model_copy(update={"music_style": "place"})
+    assert game_service.music_mood(game) == game_service.place_mood(game)
+
+
+def test_default_feeling_matches_the_first_version() -> None:
+    from animation_factory.core.game_plan import FeelSpec
+
+    feel = FeelSpec.model_validate({"sounds": True, "music": False, "effects": True, "tune": 2})  # an older game.json
+    assert feel.sound_volume == 80 and feel.music_style == "place" and feel.dust and feel.shake and feel.flames
+    assert game_service.sound_volume_db(feel.sound_volume) == 0.0
+    assert game_service.music_volume_db(feel.music_volume) == -10.0
+    assert game_service.shake_pixels(feel.shake_strength) == 7.0
+
+
+def test_listen_plays_each_sound_at_its_game_volume() -> None:
+    import io
+    import wave
+
+    import numpy as np
+
+    from animation_factory.processing import sound
+
+    game = _game()
+
+    def loudness(data: bytes) -> float:
+        with wave.open(io.BytesIO(data)) as clip:
+            return float(np.abs(np.frombuffer(clip.readframes(clip.getnframes()), "<i2")).max())
+
+    for what in game_service.LISTEN:
+        assert loudness(game_service.listen(game, what)) > 0
+    loud = game.model_copy(deep=True)
+    loud.feel = loud.feel.model_copy(update={"sound_volume": 100})
+    assert loudness(game_service.listen(loud, "jump")) > loudness(game_service.listen(game, "jump"))
+    assert len(sound.tune("calm", 1, speed=1.3)) < len(sound.tune("calm", 1))
+    with pytest.raises(ValueError):
+        game_service.listen(game, "roar")

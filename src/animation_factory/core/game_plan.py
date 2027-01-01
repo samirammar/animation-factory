@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -144,6 +145,9 @@ class LevelSpec(BaseModel):
     seed: int = Field(default=0, ge=0)  # 0: the hand-made first level; others are made from the number
 
 
+MusicStyle = Literal["place", "ancient", "dark", "bright", "calm"]
+
+
 class FeelSpec(BaseModel):
     """How the game feels: sounds, music and small effects. All on unless the user turns one off."""
 
@@ -153,6 +157,15 @@ class FeelSpec(BaseModel):
     music: bool = True  # a looping tune that fits the first level's place
     effects: bool = True  # dust puffs, a small shake on hard landings, flickering flames
     tune: int = Field(default=0, ge=0)  # which tune: "Make a new tune" counts up
+    # Fine-tuning (the Feeling screen). Volumes are 0-100; 0 is silent.
+    sound_volume: int = Field(default=80, ge=0, le=100)
+    music_volume: int = Field(default=50, ge=0, le=100)
+    music_style: MusicStyle = "place"  # "place": the first level's place decides
+    music_speed: int = Field(default=100, ge=70, le=130)  # percent of the style's own speed
+    dust: bool = True
+    shake: bool = True
+    shake_strength: int = Field(default=50, ge=0, le=100)
+    flames: bool = True
 
 
 class GameSpec(BaseModel):
@@ -305,6 +318,7 @@ __all__ = [
     "FeelSpec",
     "GamePlan",
     "GameSpec",
+    "MusicStyle",
     "LEVEL_EXAMPLES",
     "LevelSpec",
     "PLACES",

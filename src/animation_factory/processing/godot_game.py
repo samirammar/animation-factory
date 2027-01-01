@@ -227,6 +227,7 @@ var _feet: AudioStreamPlayer
 var _voice: AudioStreamPlayer
 var _dust: CPUParticles2D
 var _step_in := 0.0
+var _loud := 0.0                   # Feel.SOUND_VOLUME_DB, added to every sound
 
 
 func _ready() -> void:
@@ -247,12 +248,13 @@ func _set_up_feel() -> void:
 			_steps.append(sound)
 	_jump_sound = feel.sound("jump")
 	_land_sound = feel.sound("land")
+	_loud = feel.SOUND_VOLUME_DB
 	_feet = AudioStreamPlayer.new()
 	_feet.volume_db = -6.0
 	add_child(_feet)
 	_voice = AudioStreamPlayer.new()
 	add_child(_voice)
-	if feel.EFFECTS and ResourceLoader.exists("res://effects/dust.png"):
+	if feel.EFFECTS and feel.DUST and ResourceLoader.exists("res://effects/dust.png"):
 		_dust = CPUParticles2D.new()
 		_dust.texture = load("res://effects/dust.png")
 		_dust.emitting = false
@@ -281,7 +283,7 @@ func _sound(player: AudioStreamPlayer, stream: AudioStream, volume_db := 0.0) ->
 		return
 	player.stream = stream
 	player.pitch_scale = randf_range(0.92, 1.08)
-	player.volume_db = volume_db
+	player.volume_db = volume_db + _loud
 	player.play()
 
 
@@ -431,9 +433,10 @@ func _ready() -> void:
 	message.text = level_name
 	var feel := get_node_or_null("/root/Feel")
 	if feel != null and feel.EFFECTS:
-		if hero.has_signal("landed"):
+		if feel.SHAKE and hero.has_signal("landed"):
 			hero.landed.connect(_on_landed)
-		_find_flames()
+		if feel.FLAMES:
+			_find_flames()
 
 
 func _on_landed(strength: float) -> void:
@@ -526,9 +529,13 @@ FEEL_SCRIPT = '''extends Node
 
 const SOUNDS := __SOUNDS__
 const MUSIC := __MUSIC__
-const EFFECTS := __EFFECTS__
-const MUSIC_VOLUME_DB := -10.0
-const SHAKE_STRENGTH := 7.0        # px, at the hardest landing
+const EFFECTS := __EFFECTS__       # turns DUST, SHAKE and FLAMES off together
+const DUST := __DUST__             # puffs when the hero lands, jumps or turns
+const SHAKE := __SHAKE__           # a small shake on hard landings
+const FLAMES := __FLAMES__         # torches and fires flicker and glow
+const SOUND_VOLUME_DB := __SOUND_DB__   # added to every short sound
+const MUSIC_VOLUME_DB := __MUSIC_DB__
+const SHAKE_STRENGTH := __SHAKE_PX__    # px, at the hardest landing
 
 var music: AudioStreamPlayer
 var muted := false
@@ -558,11 +565,35 @@ func sound(name: String) -> AudioStream:
 '''
 
 
-def feel_script(*, sounds: bool, music: bool, effects: bool) -> str:
+def feel_script(
+    *,
+    sounds: bool,
+    music: bool,
+    effects: bool,
+    dust: bool = True,
+    shake: bool = True,
+    flames: bool = True,
+    sound_db: float = 0.0,
+    music_db: float = -10.0,
+    shake_px: float = 7.0,
+) -> str:
     flag = lambda on: "true" if on else "false"  # noqa: E731
-    return (
-        FEEL_SCRIPT.replace("__SOUNDS__", flag(sounds)).replace("__MUSIC__", flag(music)).replace("__EFFECTS__", flag(effects))
-    )
+    number = lambda value: f"{float(value):.1f}"  # noqa: E731
+    values = {
+        "__SOUNDS__": flag(sounds),
+        "__MUSIC__": flag(music),
+        "__EFFECTS__": flag(effects),
+        "__DUST__": flag(dust),
+        "__SHAKE__": flag(shake),
+        "__FLAMES__": flag(flames),
+        "__SOUND_DB__": number(sound_db),
+        "__MUSIC_DB__": number(music_db),
+        "__SHAKE_PX__": number(shake_px),
+    }
+    script = FEEL_SCRIPT
+    for key, value in values.items():
+        script = script.replace(key, value)
+    return script
 
 
 def soft_dot(size: int = 32) -> Image.Image:

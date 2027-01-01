@@ -66,6 +66,15 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
         available=True,
     ),
     NavSection(
+        id="feeling",
+        label="Feeling",
+        icon=ft.Icons.MUSIC_NOTE_OUTLINED,
+        selected_icon=ft.Icons.MUSIC_NOTE,
+        description="Fine-tune your game's sounds, music and small effects.",
+        milestone="Generation",
+        available=True,
+    ),
+    NavSection(
         id="animation_studio",
         label="Animation Studio",
         icon=ft.Icons.MOVIE_OUTLINED,

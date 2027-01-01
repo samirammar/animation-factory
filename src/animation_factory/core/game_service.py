@@ -270,36 +270,91 @@ class LevelResult:
 
 
 def _write_feel(folder: Path, game: GameSpec, say: Log) -> None:
-    """Sounds, music and the effects' pictures, as the game's Feeling switches say."""
+    """Sounds, music and the effects' pictures, as the game's Feeling settings say."""
     feel = game.feel
+    sounds_on = feel.sounds and feel.sound_volume > 0
+    music_on = feel.music and feel.music_volume > 0
     say("Feeling: adding sounds, music and effects…")
     atomic_write_text(
         folder / "scripts" / "feel.gd",
-        godot_game.feel_script(sounds=feel.sounds, music=feel.music, effects=feel.effects),
+        godot_game.feel_script(
+            sounds=sounds_on,
+            music=music_on,
+            effects=feel.effects,
+            dust=feel.dust,
+            shake=feel.shake,
+            flames=feel.flames,
+            sound_db=sound_volume_db(feel.sound_volume),
+            music_db=music_volume_db(feel.music_volume),
+            shake_px=shake_pixels(feel.shake_strength),
+        ),
     )
     sounds = folder / "sounds"
-    if feel.sounds:
+    if sounds_on:
         made = sound.game_sounds()
         for number, data in enumerate(made.steps, start=1):
             _write_bytes(sounds / f"step_{number}.wav", data)
         _write_bytes(sounds / "jump.wav", made.jump)
         _write_bytes(sounds / "land.wav", made.land)
-    if feel.music:
-        mood = music_mood(game)
-        _write_bytes(sounds / "music.wav", sound.tune_wav(mood, _tune_seed(game)))
+    if music_on:
+        _write_bytes(sounds / "music.wav", sound.to_wav(_tune(game)))
     if feel.effects:
         _save(folder / "effects" / "dust.png", godot_game.soft_dot())
     say("Feeling: done.")
 
 
+# How the Feeling screen's 0-100 settings become numbers in the game.
+def sound_volume_db(level: int) -> float:
+    """Added to every short sound: 80 (the default) keeps them as made."""
+    return (level - 80) * 0.25
+
+
+def music_volume_db(level: int) -> float:
+    """The music's loudness: 50 (the default) is -10 dB, 100 is full."""
+    return -20.0 + level * 0.2
+
+
+def shake_pixels(strength: int) -> float:
+    """How far the camera moves at the hardest landing: 50 (the default) is 7 px."""
+    return round(strength * 0.14, 1)
+
+
 def music_mood(game: GameSpec) -> str:
-    """The first level's place decides how the music sounds."""
+    """The chosen music style, or the first level's place when none is chosen."""
+    if game.feel.music_style != "place":
+        return game.feel.music_style
+    return place_mood(game)
+
+
+def place_mood(game: GameSpec) -> str:
+    """The mood the first level's place asks for."""
     first = game.levels[0]
     return sound.mood_for(f"{first.place_label} {first.place}")
 
 
 def _tune_seed(game: GameSpec) -> int:
     return sum(ord(c) for c in game.title) * 7 + game.feel.tune
+
+
+def _tune(game: GameSpec):
+    return sound.tune(music_mood(game), _tune_seed(game), speed=game.feel.music_speed / 100)
+
+
+LISTEN = ("step", "jump", "land", "music")
+
+
+def listen(game: GameSpec, what: str) -> bytes:
+    """One of the game's sounds, or its tune, as WAV bytes at the volume it plays at in the game."""
+    feel = game.feel
+    if what == "music":
+        samples, db = _tune(game), music_volume_db(feel.music_volume)
+    else:
+        made = {"step": (sound.step, -8.0), "jump": (sound.jump, -4.0), "land": (sound.land, 0.0)}
+        if what not in made:
+            raise ValueError(f"No sound called {what}.")
+        maker, base = made[what]
+        samples, db = maker(), base + sound_volume_db(feel.sound_volume)
+    return sound.to_wav(samples * 10 ** (db / 20))
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -678,6 +733,11 @@ __all__ = [
     "map_recipe_for",
     "play_game",
     "update_feel",
+    "listen",
+    "place_mood",
+    "sound_volume_db",
+    "music_volume_db",
+    "shake_pixels",
     "music_mood",
     "playable",
     "project_folder",

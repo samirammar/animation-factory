@@ -160,9 +160,13 @@ def _add(track: np.ndarray, sound: np.ndarray, at: float, gain: float) -> None:
         track[:rest] += sound[end - start :] * gain
 
 
-def tune(mood: str = "calm", seed: int = 0, bars: int = 16) -> np.ndarray:
-    """A music loop: bass, chords, a plucked melody and light drums. Loops without a gap."""
+def tune(mood: str = "calm", seed: int = 0, bars: int = 16, speed: float = 1.0) -> np.ndarray:
+    """A music loop: bass, chords, a plucked melody and light drums. Loops without a gap.
+
+    ``speed`` scales the mood's own beats a minute (1.0 keeps it).
+    """
     scale, tempo, _keys = _MOODS.get(mood, _MOODS["calm"])
+    tempo = tempo * speed
     rng = random.Random(f"{mood}:{seed}")
     noise = np.random.default_rng(seed)
     beat = 60.0 / tempo
@@ -203,8 +207,8 @@ def tune(mood: str = "calm", seed: int = 0, bars: int = 16) -> np.ndarray:
     return track / peak * 0.6
 
 
-def tune_wav(mood: str = "calm", seed: int = 0) -> bytes:
-    return to_wav(tune(mood, seed))
+def tune_wav(mood: str = "calm", seed: int = 0, speed: float = 1.0) -> bytes:
+    return to_wav(tune(mood, seed, speed=speed))
 
 
 __all__ = ["GameSounds", "MOODS", "RATE", "game_sounds", "land", "jump", "mood_for", "step", "to_wav", "tune", "tune_wav"]

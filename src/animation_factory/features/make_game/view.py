@@ -547,7 +547,18 @@ class MakeGameView:
                 "Effects",
                 f"Dust when {game.hero_name} lands or turns, a small shake on big landings, and flickering torches.",
             ),
-            ft.Text("While playing, press M to turn the sound off or on.", size=11, color=COLORS.text_dim),
+            ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Text("While playing, press M to turn the sound off or on.", size=11, color=COLORS.text_dim, expand=True),
+                    compact_text_button(
+                        "Fine-tune the feeling",
+                        icon=ft.Icons.TUNE,
+                        on_click=lambda _e: self.app.navigate("feeling"),
+                    ),
+                ],
+            ),
             spacing=10,
         )
 

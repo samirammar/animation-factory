@@ -42,6 +42,20 @@ drawing, no downloads):
 Turn each one off or on in the **Feeling** card on the game's page; the game
 is put together again in a few seconds. In the game, M turns sound off.
 
+### Fine-tuning the feeling
+
+**Feeling** in the sidebar's Fine-tune list (or **Fine-tune the feeling** on
+the card) goes further:
+
+- **Sounds**: how loud they are, and a Listen button for each.
+- **Music**: the kind of music (fit the place, or pick old Egyptian, dark,
+  bright or calm), its speed, how loud it is, a new tune, and Listen.
+- **Effects**: dust, shake and flickering torches each on their own, and how
+  strong the shake is.
+
+Changes wait until **Update my game**, so several can go in at once.
+**Undo changes** drops them. The numbers end up in `scripts/feel.gd`.
+
 ## What it makes
 
 | Step | What | Where |

@@ -7,6 +7,10 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Fine-tune the feeling**: a Feeling screen in the Fine-tune list sets the
+  sounds' and music's volume, the kind and speed of music, and dust, shake
+  (with its strength) and flickering torches one by one. Each sound can be
+  heard first; changes go into the game with **Update my game**.
 - **Settings in SQLite, keys encrypted**: all settings now live in `komaya.db`
   (an old `settings.json` moves in automatically). API keys can be pasted in
   Settings, **API keys**: saved encrypted, with the unlock key in the system

@@ -65,6 +65,7 @@ STEP_KEYS = [key for key, _ in game_service.STEPS]
 LEVEL_CARD = 230
 HERO_CARD = 120
 _MOVE_WORDS = {"idle": "standing still", "run": "running", "jump": "jumping"}
+MOOD_WORDS = {"ancient": "an old Egyptian sound", "dark": "a dark, tense sound", "bright": "a bright, happy sound", "calm": "a calm sound"}
 
 
 class GameDraft:
@@ -83,6 +84,7 @@ _DRAFT = GameDraft()
 def step_for(message: str) -> str | None:
     """Which step a log line belongs to: lines start with the step's name."""
     head = message.split(":", 1)[0].strip().casefold()
+    head = {"feeling": "feel"}.get(head, head)
     return head if head in STEP_KEYS else None
 
 
@@ -110,8 +112,12 @@ def friendly(message: str, hero: str) -> str | None:
         if building:
             return f"Building level {building.group(1)}, {building.group(2)}: the ground, a background and things to place…"
         return None
+    if step == "feel":
+        if body.startswith("saved"):
+            return "Saved. Your game uses it once it is finished."
+        return "Adding sounds, music and effects…"
     if step == "game":
-        if "packing" in body:
+        if "packing" in body or "checking" in body:
             return "Getting your game ready to play…"
         if "ready to play" in body:
             return "Your game is ready to play."
@@ -139,7 +145,7 @@ class GameJob:
 
     def __init__(self, hero: str, what: str) -> None:
         self.hero = hero
-        self.what = what  # "game" or "level"
+        self.what = what  # "game", "level" or "feel"
         self.status = "Getting ready…"
         self.detail = ""
         self.step = STEP_KEYS[0]
@@ -351,7 +357,8 @@ class MakeGameView:
             ft.Row(spacing=12, controls=[self.place_dropdown, self.place_field]),
             ft.Text(
                 f"Komaya will make: {plan.hero_name} standing, running and jumping; a {plan.place_label.lower()} level "
-                "with a background and things to place; and a game with all of it. You can add more levels after. "
+                "with a background and things to place; sounds, music and small effects; and a game with all of it. "
+                "You can add more levels after. "
                 + saved_in,
                 size=12,
                 color=COLORS.text_muted,
@@ -401,6 +408,7 @@ class MakeGameView:
                 ft.Row(spacing=14, wrap=True, run_spacing=14, controls=[*self._level_cards(project, game), self._hero_card(project, game)]),
             ),
             self._add_level_card(game),
+            self._feel_card(game),
             self.progress_card,
             self.result_card,
             ft.Row(
@@ -495,6 +503,51 @@ class MakeGameView:
                     *[compact_text_button(example, on_click=partial(self._on_level_example, example)) for example in LEVEL_EXAMPLES],
                 ],
             ),
+            spacing=10,
+        )
+
+    def _feel_card(self, game: GameSpec) -> ft.Control:
+        feel = game.feel
+        busy = self._busy()
+        mood = MOOD_WORDS.get(game_service.music_mood(game), "a calm sound")
+
+        def row(key: str, label: str, about: str, *extra: ft.Control) -> ft.Control:
+            return ft.Row(
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Switch(value=getattr(feel, key), active_color=COLORS.accent, disabled=busy, on_change=partial(self._on_feel, key)),
+                    ft.Column(
+                        spacing=2,
+                        tight=True,
+                        expand=True,
+                        controls=[
+                            ft.Text(label, size=13, weight=ft.FontWeight.W_600, color=COLORS.text),
+                            ft.Text(about, size=12, color=COLORS.text_dim),
+                        ],
+                    ),
+                    *extra,
+                ],
+            )
+
+        tune = compact_text_button("Make a new tune", on_click=self._on_new_tune)
+        tune.disabled = busy or not feel.music
+        return self._card(
+            ft.Text("Feeling", size=14, weight=ft.FontWeight.W_600, color=COLORS.text),
+            ft.Text(
+                "The sounds, music and small touches that make a game feel alive. Komaya makes them for you: "
+                "nothing to draw, and a change takes a few seconds.",
+                size=12,
+                color=COLORS.text_dim,
+            ),
+            row("sounds", "Sounds", f"Footsteps, a jump and a landing for {game.hero_name}."),
+            row("music", "Music", f"A tune that plays all through the game, with {mood} to fit the place.", tune),
+            row(
+                "effects",
+                "Effects",
+                f"Dust when {game.hero_name} lands or turns, a small shake on big landings, and flickering torches.",
+            ),
+            ft.Text("While playing, press M to turn the sound off or on.", size=11, color=COLORS.text_dim),
             spacing=10,
         )
 
@@ -619,7 +672,8 @@ class MakeGameView:
         global _JOB
         settings = self.app.settings_store.settings.generation
         try:
-            generator = make_generator(settings, self.app.settings_store.data_dir)
+            # Feeling changes draw nothing, so they need no drawing setup.
+            generator = None if job.what == "feel" else make_generator(settings, self.app.settings_store.data_dir)
         except (GenerationError, OSError) as exc:
             set_form_error(self.error_text, str(exc))
             self.app.page.update()
@@ -665,6 +719,21 @@ class MakeGameView:
         set_form_error(self.error_text, None)
         self.draft.level_idea = ""
         self._start(project, GameJob(game.hero_name, "level"), game_service.add_level, idea)
+
+    def _update_feel(self, changes: dict) -> None:
+        project = self.app.current_project
+        game = saved_game(project)
+        if self._busy() or project is None or game is None:
+            return
+        self._start(project, GameJob(game.hero_name, "feel"), game_service.update_feel, changes)
+
+    def _on_feel(self, key: str, event: ft.Event[ft.Switch]) -> None:
+        self._update_feel({key: bool(event.control.value)})
+
+    def _on_new_tune(self, _event: object = None) -> None:
+        game = saved_game(self.app.current_project)
+        if game is not None:
+            self._update_feel({"tune": game.feel.tune + 1})
 
     def _on_stop(self, _event: object = None) -> None:
         if _JOB is not None and _JOB.running:
@@ -722,8 +791,8 @@ class MakeGameView:
             # A new game just finished: show its home.
             self.app.refresh()
             return
-        if job is not None and not job.running and job.result is not None and self.game is not None:
-            self.app.refresh()  # new level cards and the Play button
+        if job is not None and not job.running and self.game is not None and (job.result is not None or job.what == "feel"):
+            self.app.refresh()  # new level cards, the Play button, the Feeling switches
             return
         self._sync_from_job()
         self.app.page.update()
@@ -748,12 +817,14 @@ class MakeGameView:
         self.stop_button.disabled = not busy or (job is not None and job.cancel_event.is_set())
         self.progress_card.visible = busy
         if job is not None and busy:
-            self.steps_row.controls = self._step_pills(job)
+            self.steps_row.controls = self._step_pills(job) if job.what != "feel" else []
             self.status_text.value = job.status
             self.detail_text.value = job.detail
             self.progress.value = (len(job.done) + 0.5) / len(STEP_KEYS)
             self.wait_note.value = (
-                "A new game takes a few minutes (about eight drawings); a new level about four. Leave the Chrome "
+                "This takes a few seconds."
+                if job.what == "feel"
+                else "A new game takes a few minutes (about eight drawings); a new level about four. Leave the Chrome "
                 "window that opens alone. You can use other screens meanwhile."
             )
         self.result_card.visible = False
@@ -773,7 +844,13 @@ class MakeGameView:
                     ft.Text(job.error or "Stopped.", size=13, color=color, expand=True, selectable=True),
                 ],
             ),
-            ft.Text(f"Everything made so far is kept. Press {again} to carry on from here.", size=12, color=COLORS.text_dim),
+            ft.Text(
+                "The change is saved; Komaya uses it the next time your game is put together."
+                if job.what == "feel"
+                else f"Everything made so far is kept. Press {again} to carry on from here.",
+                size=12,
+                color=COLORS.text_dim,
+            ),
         )
 
     def dispose(self) -> None:
@@ -815,7 +892,10 @@ async def _run_job(app: "FactoryApp", project: Project, job: GameJob, work, what
             logger.exception("Could not save the project after making a game")
     job.notify()
     if job.result is not None:
-        what_done = "Your new level is ready" if job.what == "level" else f"{job.result.title} is ready to play"
+        what_done = {
+            "level": "Your new level is ready",
+            "feel": "Your game's feeling is updated",
+        }.get(job.what, f"{job.result.title} is ready to play")
         app.show_snack(what_done, kind="success")
 
 

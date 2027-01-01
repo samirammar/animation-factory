@@ -17,6 +17,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 
+from PIL import Image
+
 from .godot_tileset import _quoted, _require_res, tile_map_data
 
 VIEW_WIDTH = 1280
@@ -190,8 +192,10 @@ HERO_SCRIPT = '''extends CharacterBody2D
 ## any block size.
 
 signal state_changed(text: String)
+signal landed(strength: float)     # 0 = a soft landing, 1 = falling at full speed
 
 @export var block := 32.0          # px per block; the level sets it
+@export var dust_color := Color(0.86, 0.8, 0.68, 0.8)
 
 var RUN_SPEED := 8.4               # blocks a second
 var ACCELERATION := 50.0
@@ -214,12 +218,78 @@ var _jump_pressed_ago := 1.0
 var _last_state := ""
 var _airborne := false
 
+# Feeling: sounds and dust (see scripts/feel.gd).
+const STEP_EVERY := 0.27           # seconds between footsteps at full speed
+var _steps: Array[AudioStream] = []
+var _jump_sound: AudioStream
+var _land_sound: AudioStream
+var _feet: AudioStreamPlayer
+var _voice: AudioStreamPlayer
+var _dust: CPUParticles2D
+var _step_in := 0.0
+
 
 func _ready() -> void:
 	for name in ["RUN_SPEED", "ACCELERATION", "FRICTION", "GRAVITY", "JUMP_VELOCITY", "MAX_FALL", "STOP_SPEED", "PEAK_SPEED"]:
 		set(name, get(name) * block)
 	sprite.animation_finished.connect(_on_animation_finished)
 	_play("idle")
+	_set_up_feel()
+
+
+func _set_up_feel() -> void:
+	var feel := get_node_or_null("/root/Feel")
+	if feel == null:
+		return
+	for name in ["step_1", "step_2"]:
+		var sound: AudioStream = feel.sound(name)
+		if sound != null:
+			_steps.append(sound)
+	_jump_sound = feel.sound("jump")
+	_land_sound = feel.sound("land")
+	_feet = AudioStreamPlayer.new()
+	_feet.volume_db = -6.0
+	add_child(_feet)
+	_voice = AudioStreamPlayer.new()
+	add_child(_voice)
+	if feel.EFFECTS and ResourceLoader.exists("res://effects/dust.png"):
+		_dust = CPUParticles2D.new()
+		_dust.texture = load("res://effects/dust.png")
+		_dust.emitting = false
+		_dust.one_shot = true
+		_dust.explosiveness = 0.9
+		_dust.amount = 10
+		_dust.lifetime = 0.55
+		_dust.local_coords = false
+		_dust.direction = Vector2(0, -1)
+		_dust.spread = 75.0
+		_dust.initial_velocity_min = block * 1.0
+		_dust.initial_velocity_max = block * 2.6
+		_dust.gravity = Vector2(0, block * 5.0)
+		_dust.scale_amount_min = block / 48.0
+		_dust.scale_amount_max = block / 22.0
+		_dust.color = dust_color
+		var fade := Gradient.new()
+		fade.set_color(0, Color(1, 1, 1, 1))
+		fade.set_color(1, Color(1, 1, 1, 0))
+		_dust.color_ramp = fade
+		add_child(_dust)
+
+
+func _sound(player: AudioStreamPlayer, stream: AudioStream, volume_db := 0.0) -> void:
+	if player == null or stream == null:
+		return
+	player.stream = stream
+	player.pitch_scale = randf_range(0.92, 1.08)
+	player.volume_db = volume_db
+	player.play()
+
+
+func _puff(amount: int) -> void:
+	if _dust == null:
+		return
+	_dust.amount = amount
+	_dust.restart()
 
 
 func _physics_process(delta: float) -> void:
@@ -233,16 +303,40 @@ func _physics_process(delta: float) -> void:
 		velocity.y = JUMP_VELOCITY
 		_jump_pressed_ago = 1.0
 		_since_floor = 1.0
+		_sound(_voice, _jump_sound, -4.0)
+		_puff(6)
 	if Input.is_action_just_released("jump") and velocity.y < 0.0:
 		velocity.y *= JUMP_CUT
 	var control := 1.0 if on_floor else AIR_CONTROL
 	if direction != 0.0:
+		var turning := on_floor and signf(direction) != signf(velocity.x) and absf(velocity.x) > RUN_SPEED * 0.6
 		velocity.x = move_toward(velocity.x, direction * RUN_SPEED, ACCELERATION * control * delta)
 		facing = 1 if direction > 0.0 else -1
+		if turning:
+			_puff(5)   # a skid when he turns at speed
 	else:
 		velocity.x = move_toward(velocity.x, 0.0, FRICTION * control * delta)
+	var falling := velocity.y
 	move_and_slide()
+	if is_on_floor() and not on_floor and falling > 0.0:
+		var strength := clampf(falling / MAX_FALL, 0.0, 1.0)
+		_sound(_voice, _land_sound, lerpf(-16.0, 0.0, strength))
+		_puff(int(lerpf(6.0, 18.0, strength)))
+		_step_in = STEP_EVERY
+		landed.emit(strength)
+	_footsteps(delta)
 	_animate(direction)
+
+
+func _footsteps(delta: float) -> void:
+	var speed := absf(velocity.x) / RUN_SPEED
+	if _steps.is_empty() or not is_on_floor() or speed < 0.35:
+		_step_in = 0.05
+		return
+	_step_in -= delta * speed
+	if _step_in <= 0.0:
+		_step_in = STEP_EVERY
+		_sound(_feet, _steps[randi() % _steps.size()], -8.0)
 
 
 func _has(animation: StringName) -> bool:
@@ -312,6 +406,12 @@ LEVEL_SCRIPT = '''extends Node2D
 var _spawn := Vector2.ZERO
 var _finished := false
 
+# Feeling: a small shake on hard landings, flickering flames (see scripts/feel.gd).
+const FLAME_WORDS := ["torch", "fire", "flame", "lamp", "brazier", "candle", "lantern"]
+var _shake := 0.0
+var _flames: Array[Node2D] = []
+var _glows: Array[Sprite2D] = []
+
 
 func _enter_tree() -> void:
 	_add_keys("move_left", [KEY_LEFT, KEY_A])
@@ -329,6 +429,54 @@ func _ready() -> void:
 	camera.limit_bottom = level_height
 	$Goal.body_entered.connect(_on_goal)
 	message.text = level_name
+	var feel := get_node_or_null("/root/Feel")
+	if feel != null and feel.EFFECTS:
+		if hero.has_signal("landed"):
+			hero.landed.connect(_on_landed)
+		_find_flames()
+
+
+func _on_landed(strength: float) -> void:
+	if strength > 0.8:
+		_shake = maxf(_shake, (strength - 0.8) * 5.0)
+
+
+func _find_flames() -> void:
+	var glow_texture: Texture2D = load("res://effects/dust.png") if ResourceLoader.exists("res://effects/dust.png") else null
+	for prop in $Props.get_children():
+		var file := String(prop.scene_file_path).get_file().to_lower()
+		if not FLAME_WORDS.any(func(word: String) -> bool: return word in file):
+			continue
+		_flames.append(prop)
+		if glow_texture != null and prop is Sprite2D and prop.texture != null:
+			var glow := Sprite2D.new()
+			glow.texture = glow_texture
+			glow.modulate = Color(1.0, 0.62, 0.25, 0.45)
+			var material := CanvasItemMaterial.new()
+			material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+			glow.material = material
+			glow.position = Vector2(0, -prop.texture.get_height() * 0.8)
+			glow.scale = Vector2.ONE * prop.texture.get_width() / 14.0
+			prop.add_child(glow)
+			_glows.append(glow)
+
+
+func _process(delta: float) -> void:
+	if _shake > 0.0:
+		_shake = maxf(0.0, _shake - delta * 3.0)
+		var feel := get_node_or_null("/root/Feel")
+		var reach: float = feel.SHAKE_STRENGTH if feel != null else 6.0
+		camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * reach * _shake
+	elif camera.offset != Vector2.ZERO:
+		camera.offset = Vector2.ZERO
+	var now := Time.get_ticks_msec() / 1000.0
+	for index in _flames.size():
+		var t := now + index * 1.7
+		var light := 0.9 + 0.06 * sin(t * 11.0) + 0.04 * sin(t * 27.0 + 1.3)
+		_flames[index].modulate = Color(light, light, light)
+	for index in _glows.size():
+		var t := now * 1.3 + index * 2.1
+		_glows[index].modulate.a = 0.35 + 0.1 * sin(t * 9.0) + 0.05 * sin(t * 23.0)
 
 
 func _physics_process(_delta: float) -> void:
@@ -370,11 +518,77 @@ func _add_keys(action: StringName, keys: Array) -> void:
 		InputMap.action_add_event(action, event)
 '''
 
+FEEL_SCRIPT = '''extends Node
+## How the game feels: sounds, music and small effects.
+## Komaya writes this file from the Feeling switches; change the numbers freely.
+## It runs before every scene, so the music carries on from level to level.
+## M turns all sound off and on.
+
+const SOUNDS := __SOUNDS__
+const MUSIC := __MUSIC__
+const EFFECTS := __EFFECTS__
+const MUSIC_VOLUME_DB := -10.0
+const SHAKE_STRENGTH := 7.0        # px, at the hardest landing
+
+var music: AudioStreamPlayer
+var muted := false
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	if MUSIC and ResourceLoader.exists("res://sounds/music.wav"):
+		music = AudioStreamPlayer.new()
+		music.stream = load("res://sounds/music.wav")
+		music.volume_db = MUSIC_VOLUME_DB
+		add_child(music)
+		music.finished.connect(music.play)   # loop
+		music.play()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
+		muted = not muted
+		AudioServer.set_bus_mute(0, muted)
+
+
+## A short sound by name (step_1, step_2, jump, land), or null when sounds are off.
+func sound(name: String) -> AudioStream:
+	var path := "res://sounds/%s.wav" % name
+	return load(path) if SOUNDS and ResourceLoader.exists(path) else null
+'''
+
+
+def feel_script(*, sounds: bool, music: bool, effects: bool) -> str:
+    flag = lambda on: "true" if on else "false"  # noqa: E731
+    return (
+        FEEL_SCRIPT.replace("__SOUNDS__", flag(sounds)).replace("__MUSIC__", flag(music)).replace("__EFFECTS__", flag(effects))
+    )
+
+
+def soft_dot(size: int = 32) -> Image.Image:
+    """A white dot with soft edges: dust puffs and the glow around flames."""
+    import numpy as np
+
+    y, x = np.mgrid[0:size, 0:size]
+    centre = (size - 1) / 2
+    distance = np.hypot(x - centre, y - centre) / (size / 2)
+    alpha = np.clip(1 - distance, 0, 1) ** 1.6
+    pixels = np.zeros((size, size, 4), dtype=np.uint8)
+    pixels[..., :3] = 255
+    pixels[..., 3] = (alpha * 255).astype(np.uint8)
+    return Image.fromarray(pixels, "RGBA")
+
+
 MENU_SCRIPT = '''extends Control
 ## The menu: the game's title and one button per level.
+## The levels are listed here, in play order (a list set on the scene is lost
+## when the game is packed, so it lives in the script).
 
-@export var levels: PackedStringArray = []
-@export var names: PackedStringArray = []
+const LEVELS := [__LEVELS__]
+const NAMES := [__NAMES__]
+
+var levels := LEVELS
+var names := NAMES
 
 @onready var list: VBoxContainer = $Center/Box/Levels
 
@@ -415,6 +629,10 @@ def project_file(title: str, main_scene: str = "res://level.tscn") -> str:
             f"window/size/viewport_width={VIEW_WIDTH}",
             f"window/size/viewport_height={VIEW_HEIGHT}",
             'window/stretch/mode="canvas_items"',
+            "",
+            "[autoload]",
+            "",
+            'Feel="*res://scripts/feel.gd"',
             "",
             "[physics]",
             "",
@@ -488,6 +706,7 @@ def level_scene(
     props: tuple[PlacedProp, ...] = (),
     next_level: str = "",
     level_name: str = "",
+    dust_color: tuple[int, int, int] | None = None,
 ) -> str:
     """The level: background, blocks, props, goal, hero and the help text."""
     _require_res(tileset_path)
@@ -582,6 +801,7 @@ def level_scene(
         '[node name="Hero" parent="." instance=ExtResource("3_hero")]',
         f"position = Vector2({layout.spawn[0]}, {layout.spawn[1]})",
         f"block = {layout.tile}.0",
+        *([f"dust_color = Color({dust_color[0] / 255:.3f}, {dust_color[1] / 255:.3f}, {dust_color[2] / 255:.3f}, 0.95)"] if dust_color else []),
         "",
         '[node name="Hud" type="CanvasLayer" parent="."]',
         "",
@@ -590,7 +810,7 @@ def level_scene(
         "offset_top = 18.0",
         "offset_right = 1200.0",
         "offset_bottom = 50.0",
-        f'text = {_quoted(title + "     Arrows or A/D: run     Space: jump     R: start again     Esc: menu")}',
+        f'text = {_quoted(title + "     Arrows or A/D: run     Space: jump     R: start again     M: sound     Esc: menu")}',
         'label_settings = SubResource("LabelSettings_hud")',
         "",
         '[node name="Message" type="Label" parent="Hud"]',
@@ -604,12 +824,19 @@ def level_scene(
     return "\n".join(lines)
 
 
+def menu_script(levels: list[tuple[str, str]]) -> str:
+    """The menu's script with the levels, as (name, res:// path), written into it."""
+    for _name, path in levels:
+        _require_res(path)
+    return MENU_SCRIPT.replace("__LEVELS__", ", ".join(_quoted(path) for _name, path in levels)).replace(
+        "__NAMES__", ", ".join(_quoted(name) for name, _path in levels)
+    )
+
+
 def menu_scene(title: str, levels: list[tuple[str, str]]) -> str:
     """The first screen: the title and a button per level, as (name, res:// path)."""
     for _name, path in levels:
         _require_res(path)
-    paths = ", ".join(_quoted(path) for _name, path in levels)
-    names = ", ".join(_quoted(name) for name, _path in levels)
     return "\n".join(
         [
             "[gd_scene load_steps=4 format=3]",
@@ -630,8 +857,6 @@ def menu_scene(title: str, levels: list[tuple[str, str]]) -> str:
             "anchor_right = 1.0",
             "anchor_bottom = 1.0",
             'script = ExtResource("1_menu")',
-            f"levels = PackedStringArray({paths})",
-            f"names = PackedStringArray({names})",
             "",
             '[node name="Sky" type="TextureRect" parent="."]',
             "layout_mode = 1",
@@ -681,5 +906,6 @@ __all__ = [
     "level_scene",
     "make_level_plan",
     "menu_scene",
+    "menu_script",
     "project_file",
 ]

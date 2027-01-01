@@ -27,6 +27,21 @@ at night") and press **Add this level**. Komaya draws the new place, gives it
 its own shape, and joins it to the end of the game. If a run stops, press
 **Finish my game**: it carries on where it stopped.
 
+## Feeling
+
+Every game gets sounds, music and small effects, made by Komaya itself (no
+drawing, no downloads):
+
+- **Sounds**: footsteps, a jump and a landing.
+- **Music**: a looping tune that fits the first level's place: an old
+  Egyptian sound for temples and deserts, a darker one for caves and castles,
+  a bright one for forests. **Make a new tune** gives a different one.
+- **Effects**: dust when the hero lands or turns, a small shake on big
+  landings, and flickering torches (any prop named torch, fire, lamp...).
+
+Turn each one off or on in the **Feeling** card on the game's page; the game
+is put together again in a few seconds. In the game, M turns sound off.
+
 ## What it makes
 
 | Step | What | Where |
@@ -34,6 +49,7 @@ its own shape, and joins it to the end of the game. If a run stops, press
 | Hero | The character, drawn on a screen colour and cut out | Characters |
 | Idle, Run, Jump | One sprite sheet each (4, 8 and 8 poses) cut into frames | New clip, Animation Studio |
 | World | Building blocks, two background layers, props | New map |
+| Feeling | Sounds, music, dust, shake, flickering flames | `sounds/`, `effects/`, `scripts/feel.gd` |
 | Game | The game to play, and its project files | `exports/game/<title>/` in the project |
 
 The 8 jump poses become four animations in the game: jump (rising), peak,

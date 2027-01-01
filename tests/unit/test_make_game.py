@@ -174,7 +174,10 @@ def test_write_game_makes_a_godot_project(monkeypatch, project) -> None:
     assert first.count('parent="Props"') == len(godot_game.level_rows(32).props)
     assert first.split("tile_map_data")[1][:200] != second.split("tile_map_data")[1][:200]  # different shapes
     menu = (folder / "menu.tscn").read_text()
-    assert 'names = PackedStringArray("Temple", "Dark Cave")' in menu
+    assert "PackedStringArray" not in menu  # packing drops lists set on a scene; they live in the script
+    script = (folder / "scripts" / "menu.gd").read_text()
+    assert 'const LEVELS := ["res://levels/level_01.tscn", "res://levels/level_02.tscn"]' in script
+    assert 'const NAMES := ["Temple", "Dark Cave"]' in script
     assert (folder / "tilesets" / "temple" / "props" / "torch.tscn").is_file()
     assert (folder / "characters" / "hero" / "run" / "run_08.png").is_file()
     assert "Double-click Knight Quest" in (folder / "README.txt").read_text()
@@ -434,3 +437,65 @@ def test_other_systems_get_the_player_and_its_pack(monkeypatch, tmp_path) -> Non
 
 def test_play_starts_nothing_without_a_game(tmp_path) -> None:
     assert godot_engine.play(tmp_path / "missing.app") is False
+
+
+# ----------------------------------------------------------------- feeling
+
+
+def test_sounds_and_music_are_made_from_numbers() -> None:
+    import io
+    import wave
+
+    from animation_factory.processing import sound
+
+    made = sound.game_sounds()
+    for data in (*made.steps, made.jump, made.land):
+        with wave.open(io.BytesIO(data)) as clip:
+            assert clip.getframerate() == sound.RATE and 0.05 < clip.getnframes() / sound.RATE < 0.3
+    assert sound.mood_for("An old sandstone temple") == "ancient"
+    assert sound.mood_for("A dark cave with crystals") == "dark"
+    assert sound.mood_for("A misty forest") == "bright"
+    assert sound.mood_for("A floating city") == "calm"
+    music = sound.tune("ancient", 1)
+    assert 20 < len(music) / sound.RATE < 60 and abs(music).max() <= 0.61
+    assert (sound.tune("ancient", 1) == music).all() and not (sound.tune("ancient", 2)[: len(music)] == music).all()
+
+
+def test_write_game_adds_the_feeling(monkeypatch, project) -> None:
+    _fake_frames(monkeypatch, {"Idle": [_pose(110)] * 4})
+    game = _game()
+    _make_maps(project, game)
+    lines: list[str] = []
+    result = game_service.write_game(project, project.characters[0], game, log=lines.append)
+    folder = result.folder
+    for name in ("step_1", "step_2", "jump", "land", "music"):
+        assert (folder / "sounds" / f"{name}.wav").is_file()
+    assert (folder / "effects" / "dust.png").is_file()
+    feel = (folder / "scripts" / "feel.gd").read_text()
+    assert "const SOUNDS := true" in feel and "const MUSIC := true" in feel
+    assert 'Feel="*res://scripts/feel.gd"' in result.project_file.read_text()
+    assert "dust_color = Color(" in (folder / "levels" / "level_01.tscn").read_text()
+    assert "Feeling: adding sounds, music and effects…" in lines
+    # Switched off: the files go and the script says so.
+    game.feel = game.feel.model_copy(update={"music": False, "sounds": False})
+    game_service.write_game(project, project.characters[0], game)
+    assert not (folder / "sounds").exists()
+    assert "const MUSIC := false" in (folder / "scripts" / "feel.gd").read_text()
+
+
+def test_update_feel_rewrites_the_game_without_drawing(monkeypatch, manager, project) -> None:
+    _fake_frames(monkeypatch, {"Idle": [_pose(110)] * 4})
+    game = _game()
+    game_service.save_game(project, game)
+    assert game_service.update_feel(manager, project, {"effects": False}) is None  # not made yet: only saved
+    assert game_service.load_game(project).feel.effects is False
+    _make_maps(project, game)
+    result = game_service.update_feel(manager, project, {"tune": 3})
+    assert result is not None and game_service.load_game(project).feel.tune == 3
+    assert "const EFFECTS := false" in (result.folder / "scripts" / "feel.gd").read_text()
+
+
+def test_feeling_words_are_plain() -> None:
+    from animation_factory.features.make_game.view import friendly
+
+    assert friendly("Feeling: adding sounds, music and effects…", "Rusty") == "Adding sounds, music and effects…"

@@ -42,6 +42,33 @@ export_path=""
 """
 
 
+CHECK_SCRIPT = """extends SceneTree
+# Komaya's check of a packed game: the first screen opens, lists levels, and every level loads.
+func _initialize() -> void:
+	var main: String = ProjectSettings.get_setting("application/run/main_scene", "")
+	var scene = load(main)
+	if scene == null:
+		print("KOMAYA_FAIL the first screen does not open")
+		quit(1)
+		return
+	var first = scene.instantiate()
+	var levels = first.get("levels")
+	if levels != null:
+		if levels.is_empty():
+			print("KOMAYA_FAIL the menu lists no levels")
+			quit(1)
+			return
+		for path in levels:
+			if load(path) == null:
+				print("KOMAYA_FAIL a level does not open: ", path)
+				quit(1)
+				return
+	first.free()
+	print("KOMAYA_OK")
+	quit()
+"""
+
+
 class BuildError(Exception):
     """The engine could not pack the game."""
 
@@ -152,6 +179,8 @@ def build_playable(project: Path, folder: Path, title: str, *, log: Log | None =
         tail = (done.stderr or done.stdout or "").strip().splitlines()[-3:]
         raise BuildError("Packing the game failed. " + " ".join(tail))
     target = playable_path(folder, title)
+    say("Game: checking the packed game…")
+    _check(godot, pack, folder)
     try:
         if sys.platform == "darwin":
             _build_mac(godot, pack, folder, target, title)
@@ -160,6 +189,25 @@ def build_playable(project: Path, folder: Path, title: str, *, log: Log | None =
     finally:
         pack.unlink(missing_ok=True)
     return target
+
+
+def _check(godot: str, pack: Path, folder: Path) -> None:
+    """Open the packed game without a window and make sure it really starts."""
+    script = folder / ".komaya_check.gd"
+    script.write_text(CHECK_SCRIPT, encoding="utf-8")
+    try:
+        done = subprocess.run(
+            [godot, "--headless", "--main-pack", str(pack), "--script", str(script)],
+            capture_output=True, text=True, timeout=180,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BuildError("The packed game did not start in time.") from exc
+    finally:
+        script.unlink(missing_ok=True)
+    output = (done.stdout or "") + (done.stderr or "")
+    if "KOMAYA_OK" not in output:
+        failed = next((line.split("KOMAYA_FAIL", 1)[1].strip() for line in output.splitlines() if "KOMAYA_FAIL" in line), "")
+        raise BuildError(f"The packed game does not work: {failed or 'it did not start'}.")
 
 
 def _build_mac(godot: str, pack: Path, folder: Path, target: Path, title: str) -> None:

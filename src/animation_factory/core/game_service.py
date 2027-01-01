@@ -28,7 +28,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from ..processing import godot_game
+from ..processing import godot_game, sound
 from ..processing.godot_resources import GodotAnimationSpec, GodotFrameSpec, build_sprite_frames_tres
 from ..utils.files import atomic_write_json, atomic_write_text, slugify
 from . import character_art_service, character_service, godot_engine, map_service, pipeline_service, processing_service
@@ -77,7 +77,7 @@ MOVES: tuple[Move, ...] = (
 )
 # The 8 jump poses split into the four animations the hero script plays.
 JUMP_PARTS = (("jump", (2, 3), 12.0, False), ("peak", (4,), 1.0, True), ("fall", (5, 6), 10.0, False), ("land", (7, 8), 14.0, False))
-STEPS = (("hero", "Hero"), ("idle", "Idle"), ("run", "Run"), ("jump", "Jump"), ("world", "World"), ("game", "Game"))
+STEPS = (("hero", "Hero"), ("idle", "Idle"), ("run", "Run"), ("jump", "Jump"), ("world", "World"), ("feel", "Feeling"), ("game", "Game"))
 
 
 class GameCancelled(Exception):
@@ -249,13 +249,14 @@ Double-click {title} in the folder above this one. Or open this folder in
 Godot 4 (free, godotengine.org): press Import, pick project.godot, then Play.
 
 Pick a level in the menu. Arrows or A/D run, Space jumps (hold it for a higher
-jump), R starts the level again, Esc goes back to the menu. Reach the gold bar
+jump), R starts the level again, M turns sound off, Esc goes back to the menu. Reach the gold bar
 at the far right to go on to the next level.
 
 What is inside
 - menu.tscn: the first screen, with a button per level.
 - levels/: one scene per level. Drag blocks, props and the hero around in Godot to change them.
 - hero.tscn and scripts/hero.gd: the hero. Speeds and jump height are at the top of the script.
+- scripts/feel.gd and sounds/: sounds, music and small effects. M turns sound off in the game.
 - characters/hero: the hero's frames.
 - tilesets: each level's building blocks, background layers and props.
 """
@@ -266,6 +267,60 @@ class LevelResult:
     name: str
     scene: Path
     preview: Path | None
+
+
+def _write_feel(folder: Path, game: GameSpec, say: Log) -> None:
+    """Sounds, music and the effects' pictures, as the game's Feeling switches say."""
+    feel = game.feel
+    say("Feeling: adding sounds, music and effects…")
+    atomic_write_text(
+        folder / "scripts" / "feel.gd",
+        godot_game.feel_script(sounds=feel.sounds, music=feel.music, effects=feel.effects),
+    )
+    sounds = folder / "sounds"
+    if feel.sounds:
+        made = sound.game_sounds()
+        for number, data in enumerate(made.steps, start=1):
+            _write_bytes(sounds / f"step_{number}.wav", data)
+        _write_bytes(sounds / "jump.wav", made.jump)
+        _write_bytes(sounds / "land.wav", made.land)
+    if feel.music:
+        mood = music_mood(game)
+        _write_bytes(sounds / "music.wav", sound.tune_wav(mood, _tune_seed(game)))
+    if feel.effects:
+        _save(folder / "effects" / "dust.png", godot_game.soft_dot())
+    say("Feeling: done.")
+
+
+def music_mood(game: GameSpec) -> str:
+    """The first level's place decides how the music sounds."""
+    first = game.levels[0]
+    return sound.mood_for(f"{first.place_label} {first.place}")
+
+
+def _tune_seed(game: GameSpec) -> int:
+    return sum(ord(c) for c in game.title) * 7 + game.feel.tune
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
+def _dust_color(tileset: Path) -> tuple[int, int, int] | None:
+    """The ground's own colour, lightened: dust looks like it came off the blocks."""
+    try:
+        with Image.open(tileset) as image:
+            small = image.convert("RGBA").resize((32, 32))
+    except OSError:
+        return None
+    pixels = [p for p in small.getdata() if p[3] > 200]
+    if not pixels:
+        return None
+    mean = [sum(p[i] for p in pixels) / len(pixels) for i in range(3)]
+    return tuple(round(c + (255 - c) * 0.3) for c in mean)
 
 
 def write_game(
@@ -282,15 +337,16 @@ def write_game(
     for level, recipe in zip(game.levels, recipes):
         if not (map_service.export_folder(project, recipe) / f"{recipe.slug}.tres").is_file():
             raise ProjectValidationError(f"The level {level.name} has not been made yet.")
-    say("Game: fitting the hero's frames…")
-    frames = hero_frames(project, character)
+    frames = hero_frames(project, character)  # before anything is removed: no frames, no changes
     folder.mkdir(parents=True, exist_ok=True)
-    for owned in (folder / "characters" / "hero", folder / "tilesets", folder / "levels"):
+    for owned in (folder / "characters" / "hero", folder / "tilesets", folder / "levels", folder / "sounds", folder / "effects"):
         if owned.exists():
             shutil.rmtree(owned)
     old_single = folder / "level.tscn"  # games written before there were levels
     if old_single.is_file():
         old_single.unlink()
+    _write_feel(folder, game, say)
+    say("Game: fitting the hero's frames…")
     specs = []
     for name, (images, fps, loop) in frames.animations.items():
         paths = []
@@ -302,7 +358,6 @@ def write_game(
     atomic_write_text(folder / "characters" / "hero" / "hero_frames.tres", build_sprite_frames_tres(specs))
     atomic_write_text(folder / "scripts" / "hero.gd", godot_game.HERO_SCRIPT)
     atomic_write_text(folder / "scripts" / "level.gd", godot_game.LEVEL_SCRIPT)
-    atomic_write_text(folder / "scripts" / "menu.gd", godot_game.MENU_SCRIPT)
     atomic_write_text(folder / "hero.tscn", godot_game.hero_scene("res://characters/hero/hero_frames.tres", frames.shape))
 
     levels: list[LevelResult] = []
@@ -331,12 +386,15 @@ def write_game(
                 props=placed,
                 next_level=scenes[index + 1] if index + 1 < len(scenes) else "",
                 level_name=f"Level {index + 1}: {level.name}",
+                dust_color=_dust_color(map_service.export_folder(project, recipe) / f"{recipe.slug}.png"),
             ),
         )
         maps.append(f"Level {index + 1}: {level.name}\n" + "\n".join(layout.rows))
         preview = map_service.work_folder(project, recipe) / map_service.PREVIEW_NAME
         levels.append(LevelResult(level.name, scene, preview if preview.is_file() else None))
-    atomic_write_text(folder / "menu.tscn", godot_game.menu_scene(game.title, [(l.name, s) for l, s in zip(game.levels, scenes)]))
+    menu = [(l.name, s) for l, s in zip(game.levels, scenes)]
+    atomic_write_text(folder / "scripts" / "menu.gd", godot_game.menu_script(menu))
+    atomic_write_text(folder / "menu.tscn", godot_game.menu_scene(game.title, menu))
     atomic_write_text(folder / "project.godot", godot_game.project_file(game.title, "res://menu.tscn"))
     atomic_write_text(folder / "README.txt", README.format(title=game.title))
     atomic_write_text(folder / "level_map.txt", "\n\n".join(maps) + "\n")
@@ -514,6 +572,41 @@ def make_game(
     return result
 
 
+def update_feel(
+    manager: ProjectManager,
+    project: Project,
+    changes: dict,
+    generator: ImageGenerator | None = None,
+    *,
+    attempts: int = 3,
+    log: Log | None = None,
+    cancel_event: threading.Event | None = None,
+) -> GameResult | None:
+    """Change the game's Feeling (sounds, music, effects, tune) and write the game again.
+
+    Nothing is drawn, so it takes seconds. When the game is not finished yet the
+    change is only saved; the next Make or Finish uses it.
+    """
+    say = log or (lambda _message: None)
+    game = load_game(project)
+    if game is None:
+        raise ProjectValidationError("Make the game first.")
+    game.feel = game.feel.model_copy(update=changes)
+    save_game(project, game)
+    character = next((c for c in project.characters if c.name.casefold() == game.hero_name.casefold()), None)
+    if character is None or not all(level_made(project, game, level) for level in game.levels):
+        say("Feeling: saved. It is used when the game is finished.")
+        return None
+    result = write_game(project, character, game, log=say)
+    try:
+        if build_game(project, result, log=say) is not None:
+            say("Game: ready to play.")
+    except ENGINE.BuildError as exc:
+        result.notes.append(f"The game could not be packed to play with a double-click: {exc}")
+        say(f"Game: {exc}")
+    return result
+
+
 def add_level(
     manager: ProjectManager,
     project: Project,
@@ -584,6 +677,8 @@ __all__ = [
     "make_game",
     "map_recipe_for",
     "play_game",
+    "update_feel",
+    "music_mood",
     "playable",
     "project_folder",
     "write_game",

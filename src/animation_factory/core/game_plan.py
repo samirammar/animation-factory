@@ -144,6 +144,17 @@ class LevelSpec(BaseModel):
     seed: int = Field(default=0, ge=0)  # 0: the hand-made first level; others are made from the number
 
 
+class FeelSpec(BaseModel):
+    """How the game feels: sounds, music and small effects. All on unless the user turns one off."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sounds: bool = True  # footsteps, jump, landing
+    music: bool = True  # a looping tune that fits the first level's place
+    effects: bool = True  # dust puffs, a small shake on hard landings, flickering flames
+    tune: int = Field(default=0, ge=0)  # which tune: "Make a new tune" counts up
+
+
 class GameSpec(BaseModel):
     """A game as saved in the project's ``game.json``: its hero and its levels, in order."""
 
@@ -157,6 +168,7 @@ class GameSpec(BaseModel):
     hero_look: str = Field(min_length=1, max_length=600)
     hero_picture: str | None = None
     levels: list[LevelSpec] = Field(min_length=1, max_length=50)
+    feel: FeelSpec = Field(default_factory=FeelSpec)
 
 
 def spec_from_plan(plan: "GamePlan") -> GameSpec:
@@ -290,6 +302,7 @@ LEVEL_EXAMPLES = (
 __all__ = [
     "DEFAULT_STYLE",
     "EXAMPLES",
+    "FeelSpec",
     "GamePlan",
     "GameSpec",
     "LEVEL_EXAMPLES",

@@ -333,6 +333,26 @@ uv sync --extra rembg
 The base install stays lightweight; `rembg` and its ONNX runtime are optional
 and only needed when AI background removal is selected.
 
+## Make a game (start here)
+
+Open **Make a game** (top of the sidebar) and write one sentence, such as
+"A small fox in a red scarf explores a misty forest." A plan appears at once:
+the game's title, the hero's name and look, and the place. Change any of it in
+plain words, or add your own picture of the hero. Press **Make my game**.
+
+Komaya then makes, in order, skipping anything already made:
+
+1. **Hero**: draws the character (or uses your picture).
+2. **Idle, Run, Jump**: one sprite sheet each, cut into frames.
+3. **World**: building blocks, two background layers and props.
+4. **Game**: a game you can double-click (`<Title>.app` on a Mac) plus its
+   project files for Godot 4, both in `exports/game/<title>/`.
+
+Press **Play** to start it (Komaya needs Godot 4 installed once, free). Then
+use **Add a level** on the game's page to grow the game one place at a time. If a step fails, press **Make my game** again: it carries on where it
+stopped. The other screens, under **Fine-tune**, change one part at a time.
+See [docs/make-a-game.md](docs/make-a-game.md).
+
 ## Quick workflow (current)
 
 1. Create or open a project from the **Dashboard**.
@@ -434,8 +454,8 @@ The same clip can be rebuilt from the terminal:
 
 ## Make building blocks for a level
 
-Open **New map** (under **World** in the sidebar), describe the place (or
-press a quick start such as **Temple**) and press **Make blocks**. Komaya asks
+Open **New map** (under **Fine-tune** in the sidebar), describe the place (or
+press a quick start such as **Temple**) and press **Make map**. Komaya asks
 the image setup that designs characters for one picture with a square ground
 block and a floating platform, in the chosen character's style. It cuts the
 block into 9 pieces (corners, edges, middle) and the platform into 3, blends
@@ -447,7 +467,14 @@ The Godot files land in `exports/tilesets/<map>/`: one image with all blocks,
 a TileSet (`<map>.tres`) where the blocks are already solid and platforms can
 be jumped through from below, and `sample_level.tscn`. Copy the `tilesets`
 folder into your Godot project's main folder. **My drawing** cuts your own
-picture of a block and a platform. See [docs/maps.md](docs/maps.md).
+picture of a block and a platform.
+
+**Background and props** are on by default, one more drawing each. The
+background has a far layer (sky and horizon) and a middle layer (columns,
+trees) that repeat sideways and scroll at different speeds in
+`background/background.tscn`. Props are separate objects, each with its own
+PNG and a scene that stands on the point where you drop it, in `props/`.
+See [docs/maps.md](docs/maps.md).
 
 ## Data layout
 

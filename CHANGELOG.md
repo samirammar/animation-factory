@@ -7,6 +7,27 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Games with many levels**: the game's page shows its levels and hero, with
+  **Add a level** (one sentence per new place). Levels get their own checked
+  shapes and a menu.
+- **A game you can double-click**: each game is packed as `<Title>.app` next to
+  its **Project files**, using the installed Godot's own player.
+- **Make a game** (top of the sidebar): write one sentence about the game and
+  press **Make my game**. A plan appears as you type (title, hero, place; all
+  editable). Komaya draws the hero (or uses your picture), makes Idle, Run and
+  Jump from one sprite sheet each, makes the world, and writes a playable
+  Godot 4 project to `exports/game/<title>/`: hero with run, jump, coyote
+  time and a jump buffer, a level with pits and platforms, background, props
+  and a goal. **Play it** starts it in Godot. Parts already made are skipped,
+  so pressing it again after a problem carries on. The other screens are now
+  under **Fine-tune**.
+- **New map: background layers and props.** Two more drawings each: a far
+  layer and a middle layer that repeat sideways with no join and scroll at
+  different speeds (`background.tscn`, Parallax2D), and props cut from one
+  drawing, each a PNG plus a scene that stands where it is dropped. A combined
+  preview shows one screen of the level. Three more quick-start places:
+  Forest, Castle, Cave.
+
 - **New map: building blocks for a level** (sidebar, World). Describe a place
   and the image route draws one square ground block and one floating
   platform, in a chosen character's style. Komaya cuts them into 12 tiles

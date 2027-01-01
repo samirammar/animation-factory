@@ -21,6 +21,15 @@ class NavSection:
 
 NAV_SECTIONS: tuple[NavSection, ...] = (
     NavSection(
+        id="make_game",
+        label="Make a game",
+        icon=ft.Icons.SPORTS_ESPORTS_OUTLINED,
+        selected_icon=ft.Icons.SPORTS_ESPORTS,
+        description="Say what your game is about; Komaya makes it, ready to play.",
+        milestone="Generation",
+        available=True,
+    ),
+    NavSection(
         id="dashboard",
         label="Dashboard",
         icon=ft.Icons.DASHBOARD_OUTLINED,

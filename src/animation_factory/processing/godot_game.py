@@ -287,6 +287,12 @@ func _sound(player: AudioStreamPlayer, stream: AudioStream, volume_db := 0.0) ->
 	player.play()
 
 
+func _say(name: String, chance := 1.0) -> void:
+	var feel := get_node_or_null("/root/Feel")
+	if feel != null and randf() < chance:
+		feel.say(name)
+
+
 func _puff(amount: int) -> void:
 	if _dust == null:
 		return
@@ -307,6 +313,7 @@ func _physics_process(delta: float) -> void:
 		_since_floor = 1.0
 		_sound(_voice, _jump_sound, -4.0)
 		_puff(6)
+		_say("jump", 0.35)   # a voice on some jumps only: on every one it gets tiring
 	if Input.is_action_just_released("jump") and velocity.y < 0.0:
 		velocity.y *= JUMP_CUT
 	var control := 1.0 if on_floor else AIR_CONTROL
@@ -324,6 +331,8 @@ func _physics_process(delta: float) -> void:
 		var strength := clampf(falling / MAX_FALL, 0.0, 1.0)
 		_sound(_voice, _land_sound, lerpf(-16.0, 0.0, strength))
 		_puff(int(lerpf(6.0, 18.0, strength)))
+		if strength > 0.8:
+			_say("land")
 		_step_in = STEP_EVERY
 		landed.emit(strength)
 	_footsteps(delta)
@@ -503,6 +512,9 @@ func _on_goal(body: Node) -> void:
 	if body != hero or _finished:
 		return
 	_finished = true
+	var feel := get_node_or_null("/root/Feel")
+	if feel != null:
+		feel.say("win")
 	if next_level != "":
 		message.text = "Level complete!"
 		await get_tree().create_timer(1.5).timeout
@@ -536,8 +548,10 @@ const FLAMES := __FLAMES__         # torches and fires flicker and glow
 const SOUND_VOLUME_DB := __SOUND_DB__   # added to every short sound
 const MUSIC_VOLUME_DB := __MUSIC_DB__
 const SHAKE_STRENGTH := __SHAKE_PX__    # px, at the hardest landing
+const VOICE := __VOICE__           # the hero's voice: jump, hard landing, win
 
 var music: AudioStreamPlayer
+var voice: AudioStreamPlayer
 var muted := false
 
 
@@ -562,6 +576,22 @@ func _unhandled_input(event: InputEvent) -> void:
 func sound(name: String) -> AudioStream:
 	var path := "res://sounds/%s.wav" % name
 	return load(path) if SOUNDS and ResourceLoader.exists(path) else null
+
+
+## The hero's voice (jump, land, win). One at a time, so voices never pile up.
+func say(name: String) -> void:
+	var path := "res://sounds/voice_%s.wav" % name
+	if not VOICE or not ResourceLoader.exists(path):
+		return
+	if voice == null:
+		voice = AudioStreamPlayer.new()
+		add_child(voice)
+	if voice.playing and name != "win":
+		return
+	voice.stream = load(path)
+	voice.pitch_scale = randf_range(0.96, 1.04)
+	voice.volume_db = SOUND_VOLUME_DB - 2.0
+	voice.play()
 '''
 
 
@@ -576,6 +606,7 @@ def feel_script(
     sound_db: float = 0.0,
     music_db: float = -10.0,
     shake_px: float = 7.0,
+    voice: bool = False,
 ) -> str:
     flag = lambda on: "true" if on else "false"  # noqa: E731
     number = lambda value: f"{float(value):.1f}"  # noqa: E731
@@ -589,6 +620,7 @@ def feel_script(
         "__SOUND_DB__": number(sound_db),
         "__MUSIC_DB__": number(music_db),
         "__SHAKE_PX__": number(shake_px),
+        "__VOICE__": flag(voice),
     }
     script = FEEL_SCRIPT
     for key, value in values.items():

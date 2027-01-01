@@ -46,6 +46,7 @@ SECRET_NAMES: dict[str, str] = {
     "GEMINI_API_KEY": "Google Gemini",
     "XAI_API_KEY": "xAI",
     "OPENAI_COMPATIBLE_API_KEY": "Other service",
+    "ELEVENLABS_API_KEY": "ElevenLabs",
     "FAL_KEY": "fal.ai",
     "KOMAYA_MCP_TOKEN": "MCP server token",
 }

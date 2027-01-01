@@ -46,6 +46,18 @@ def mood_for(place: str) -> str:
     return best
 
 
+def tempo(mood: str) -> int:
+    """The mood's own beats a minute."""
+    return _MOODS.get(mood, _MOODS["calm"])[1]
+
+
+def from_wav(data: bytes) -> np.ndarray:
+    """WAV bytes written by ``to_wav`` back to float samples."""
+    with wave.open(io.BytesIO(data)) as clip:
+        frames = clip.readframes(clip.getnframes())
+    return np.frombuffer(frames, "<i2").astype(np.float64) / 32768.0
+
+
 def to_wav(samples: np.ndarray) -> bytes:
     """Float samples in -1..1 as WAV bytes."""
     data = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
@@ -211,4 +223,4 @@ def tune_wav(mood: str = "calm", seed: int = 0, speed: float = 1.0) -> bytes:
     return to_wav(tune(mood, seed, speed=speed))
 
 
-__all__ = ["GameSounds", "MOODS", "RATE", "game_sounds", "land", "jump", "mood_for", "step", "to_wav", "tune", "tune_wav"]
+__all__ = ["GameSounds", "MOODS", "RATE", "from_wav", "tempo", "game_sounds", "land", "jump", "mood_for", "step", "to_wav", "tune", "tune_wav"]

@@ -31,7 +31,7 @@ from PIL import Image
 from ..processing import godot_game, sound
 from ..processing.godot_resources import GodotAnimationSpec, GodotFrameSpec, build_sprite_frames_tres
 from ..utils.files import atomic_write_json, atomic_write_text, slugify
-from . import character_art_service, character_service, godot_engine, map_service, pipeline_service, processing_service
+from . import audio_generation, character_art_service, character_service, godot_engine, map_service, pipeline_service, processing_service
 from .constants import EXPORTS_DIR
 from .game_plan import GamePlan, GameSpec, LevelSpec, plan_level, spec_from_plan
 from .generation_service import GenerationBlocked, GenerationError, ImageGenerator
@@ -42,6 +42,7 @@ from .project_manager import ProjectManager, ProjectValidationError
 GAME_DIR = "game"
 GAME_FILE = "game.json"
 PROJECT_DIR = "Project files"
+AI_AUDIO_DIR = "AI audio"  # sounds the AI made: kept, so each is paid for once
 ENGINE = godot_engine  # the engine games are written for
 Log = Callable[[str], None]
 
@@ -274,6 +275,7 @@ def _write_feel(folder: Path, game: GameSpec, say: Log) -> None:
     feel = game.feel
     sounds_on = feel.sounds and feel.sound_volume > 0
     music_on = feel.music and feel.music_volume > 0
+    voice_on = feel.voice and feel.sound_volume > 0 and _has_ai(folder.parent / AI_AUDIO_DIR, AI_SOUNDS["voice"])
     say("Feeling: adding sounds, music and effects…")
     atomic_write_text(
         folder / "scripts" / "feel.gd",
@@ -287,17 +289,36 @@ def _write_feel(folder: Path, game: GameSpec, say: Log) -> None:
             sound_db=sound_volume_db(feel.sound_volume),
             music_db=music_volume_db(feel.music_volume),
             shake_px=shake_pixels(feel.shake_strength),
+            voice=voice_on,
         ),
     )
     sounds = folder / "sounds"
+    ai = folder.parent / AI_AUDIO_DIR
     if sounds_on:
-        made = sound.game_sounds()
-        for number, data in enumerate(made.steps, start=1):
-            _write_bytes(sounds / f"step_{number}.wav", data)
-        _write_bytes(sounds / "jump.wav", made.jump)
-        _write_bytes(sounds / "land.wav", made.land)
+        if feel.sound_source == "ai" and _has_ai(ai, AI_SOUNDS["sounds"]):
+            sounds.mkdir(parents=True, exist_ok=True)
+            for name in AI_SOUNDS["sounds"]:
+                shutil.copyfile(ai / f"{name}.wav", sounds / f"{name}.wav")
+        else:
+            if feel.sound_source == "ai":
+                say("Feeling: the AI sounds are not made yet, so Komaya's own are used.")
+            made = sound.game_sounds()
+            for number, data in enumerate(made.steps, start=1):
+                _write_bytes(sounds / f"step_{number}.wav", data)
+            _write_bytes(sounds / "jump.wav", made.jump)
+            _write_bytes(sounds / "land.wav", made.land)
     if music_on:
-        _write_bytes(sounds / "music.wav", sound.to_wav(_tune(game)))
+        if feel.music_source == "ai" and _has_ai(ai, AI_SOUNDS["music"]):
+            sounds.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ai / "music.wav", sounds / "music.wav")
+        else:
+            if feel.music_source == "ai":
+                say("Feeling: the AI music is not made yet, so Komaya's own tune is used.")
+            _write_bytes(sounds / "music.wav", sound.to_wav(_tune(game)))
+    if voice_on:
+        sounds.mkdir(parents=True, exist_ok=True)
+        for name in AI_SOUNDS["voice"]:
+            shutil.copyfile(ai / f"{name}.wav", sounds / f"{name}.wav")
     if feel.effects:
         _save(folder / "effects" / "dust.png", godot_game.soft_dot())
     say("Feeling: done.")
@@ -340,21 +361,146 @@ def _tune(game: GameSpec):
     return sound.tune(music_mood(game), _tune_seed(game), speed=game.feel.music_speed / 100)
 
 
-LISTEN = ("step", "jump", "land", "music")
+LISTEN = ("step", "jump", "land", "music", "voice_jump", "voice_land", "voice_win")
+_LISTEN_BASE_DB = {"step": -8.0, "jump": -4.0, "land": 0.0, "voice_jump": -2.0, "voice_land": -2.0, "voice_win": -2.0}
 
 
-def listen(game: GameSpec, what: str) -> bytes:
-    """One of the game's sounds, or its tune, as WAV bytes at the volume it plays at in the game."""
+def listen(game: GameSpec, what: str, ai_folder: Path | None = None) -> bytes:
+    """One of the game's sounds, or its tune, as WAV bytes at the volume it plays at in the game.
+
+    The AI's version is used when the game is set to use it and ``ai_folder`` has it.
+    """
+    if what not in LISTEN:
+        raise ValueError(f"No sound called {what}.")
     feel = game.feel
+    file = {"step": "step_1"}.get(what, what)
+    wants_ai = (
+        what.startswith("voice_")
+        or (what == "music" and feel.music_source == "ai")
+        or (what in ("step", "jump", "land") and feel.sound_source == "ai")
+    )
+    samples = None
+    if wants_ai and ai_folder is not None and (ai_folder / f"{file}.wav").is_file():
+        samples = sound.from_wav((ai_folder / f"{file}.wav").read_bytes())
+    elif what.startswith("voice_"):
+        raise ValueError("The hero's voice is not made yet. Press Make with AI first.")
     if what == "music":
-        samples, db = _tune(game), music_volume_db(feel.music_volume)
+        samples = _tune(game) if samples is None else samples
+        db = music_volume_db(feel.music_volume)
     else:
-        made = {"step": (sound.step, -8.0), "jump": (sound.jump, -4.0), "land": (sound.land, 0.0)}
-        if what not in made:
-            raise ValueError(f"No sound called {what}.")
-        maker, base = made[what]
-        samples, db = maker(), base + sound_volume_db(feel.sound_volume)
+        if samples is None:
+            samples = {"step": sound.step, "jump": sound.jump, "land": sound.land}[what]()
+        db = _LISTEN_BASE_DB[what] + sound_volume_db(feel.sound_volume)
     return sound.to_wav(samples * 10 ** (db / 20))
+
+
+# ----------------------------------------------------------- AI audio
+
+# What the AI makes for each part, by file name.
+AI_SOUNDS: dict[str, tuple[str, ...]] = {
+    "sounds": ("step_1", "step_2", "jump", "land"),
+    "voice": ("voice_jump", "voice_land", "voice_win"),
+    "music": ("music",),
+}
+AI_PARTS = tuple(AI_SOUNDS)
+_STYLE_PROMPTS = {
+    "ancient": "an old Egyptian feel: oud, ney flute and frame drums, in the hijaz scale",
+    "dark": "a dark, tense feel: low strings, a slow pulse and soft drums",
+    "bright": "a bright, happy feel: plucked strings, light percussion and a cheerful melody",
+    "calm": "a calm, gentle feel: soft pads, harp and a slow melody",
+}
+
+
+def ai_audio_folder(project: Project, title: str) -> Path:
+    return game_folder(project, title) / AI_AUDIO_DIR
+
+
+def _has_ai(folder: Path, names: tuple[str, ...]) -> bool:
+    return all((folder / f"{name}.wav").is_file() for name in names)
+
+
+def ai_made(project: Project, game: GameSpec) -> set[str]:
+    """Which parts (sounds, voice, music) the AI has made for this game."""
+    folder = ai_audio_folder(project, game.title)
+    return {part for part, names in AI_SOUNDS.items() if _has_ai(folder, names)}
+
+
+def ai_prompts(game: GameSpec) -> dict[str, tuple[str, float]]:
+    """What to ask the AI for each sound: words, and how many seconds."""
+    place = game.levels[0].place.strip().rstrip(".")
+    look = game.hero_look.strip().rstrip(".")
+    if len(look) > 160:
+        look = look[:160].rsplit(" ", 1)[0]
+    hero = f"{game.hero_name}, {look}"
+    plain = "Only this one sound, close and dry, no music, no talking."
+    return {
+        "step_1": (f"One soft footstep on the ground of {place}, a small game hero running. {plain}", 0.5),
+        "step_2": (f"One light footstep on the ground of {place}, the other foot of a small game hero running. {plain}", 0.5),
+        "jump": (f"A quick, light whoosh as a game hero jumps up into the air. {plain}", 0.6),
+        "land": (f"A soft thud as a game hero lands on the ground of {place} after a jump. {plain}", 0.7),
+        "voice_jump": (f"A short breathy effort sound, like 'hup', from {hero}, as they jump. One voice, no words, no music.", 0.6),
+        "voice_land": (f"A short 'oof' from {hero}, after landing hard from a big fall. One voice, no words, no music.", 0.6),
+        "voice_win": (f"A short happy cheer, like 'yes!', from {hero}, after reaching the goal. One voice, no music.", 1.2),
+    }
+
+
+def ai_music_prompt(game: GameSpec) -> str:
+    mood = music_mood(game)
+    bpm = round(sound.tempo(mood) * game.feel.music_speed / 100)
+    return (
+        f"Instrumental background music for a 2D platform video game set in {game.levels[0].place.strip().rstrip('.')}, "
+        f"with {_STYLE_PROMPTS.get(mood, _STYLE_PROMPTS['calm'])}. About {bpm} beats per minute. "
+        "Steady and not too busy, so it can play for a long time and loop; no vocals."
+    )
+
+
+def make_ai_audio(
+    manager: ProjectManager,
+    project: Project,
+    request: dict,
+    generator: ImageGenerator | None = None,
+    *,
+    attempts: int = 3,
+    log: Log | None = None,
+    cancel_event: threading.Event | None = None,
+    client: audio_generation.AudioClient | None = None,
+) -> GameResult | None:
+    """Ask the AI for the chosen parts, keep them, switch the game to them and put it together again.
+
+    ``request`` is ``{"parts": [...], "changes": {...}}``: which of sounds, voice
+    and music to make, and any other Feeling changes waiting to go in.
+    """
+    say = log or (lambda _message: None)
+    game = load_game(project)
+    if game is None:
+        raise ProjectValidationError("Make the game first.")
+    parts = [part for part in request.get("parts", ()) if part in AI_SOUNDS]
+    if not parts:
+        raise ValueError("Choose what the AI should make.")
+    changes = dict(request.get("changes", {}))
+    game.feel = game.feel.model_copy(update=changes)
+    client = client or audio_generation.make_client()
+    folder = ai_audio_folder(project, game.title)
+    folder.mkdir(parents=True, exist_ok=True)
+    prompts = ai_prompts(game)
+    words = {
+        "step_1": "footsteps", "step_2": "footsteps", "jump": "a jump", "land": "a landing",
+        "voice_jump": f"{game.hero_name}'s jump voice", "voice_land": f"{game.hero_name}'s 'oof'",
+        "voice_win": f"{game.hero_name}'s cheer", "music": "the music (this takes up to a minute)",
+    }
+    for part in parts:
+        for name in AI_SOUNDS[part]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GameCancelled("Stopped. The sounds made so far are kept.")
+            say(f"Feeling: asking the AI for {words[name]}…")
+            if name == "music":
+                samples = audio_generation.make_music(client, ai_music_prompt(game), 60, seed=_tune_seed(game))
+            else:
+                text, seconds = prompts[name]
+                samples = audio_generation.make_sound(client, text, seconds)
+            _write_bytes(folder / f"{name}.wav", sound.to_wav(samples))
+        changes.update({"sounds": {"sound_source": "ai", "sounds": True}, "voice": {"voice": True}, "music": {"music_source": "ai", "music": True}}[part])
+    return update_feel(manager, project, changes, log=say)
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -734,6 +880,10 @@ __all__ = [
     "play_game",
     "update_feel",
     "listen",
+    "make_ai_audio",
+    "ai_made",
+    "ai_audio_folder",
+    "AI_PARTS",
     "place_mood",
     "sound_volume_db",
     "music_volume_db",

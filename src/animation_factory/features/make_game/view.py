@@ -113,6 +113,10 @@ def friendly(message: str, hero: str) -> str | None:
             return f"Building level {building.group(1)}, {building.group(2)}: the ground, a background and things to place…"
         return None
     if step == "feel":
+        if body.startswith("asking the AI"):
+            return body[0].upper() + body[1:]
+        if "not made yet" in body:
+            return None
         if body.startswith("saved"):
             return "Saved. Your game uses it once it is finished."
         return "Adding sounds, music and effects…"
@@ -833,7 +837,7 @@ class MakeGameView:
             self.detail_text.value = job.detail
             self.progress.value = (len(job.done) + 0.5) / len(STEP_KEYS)
             self.wait_note.value = (
-                "This takes a few seconds."
+                "This takes a few seconds. When the AI makes sounds or music, up to a minute or two."
                 if job.what == "feel"
                 else "A new game takes a few minutes (about eight drawings); a new level about four. Leave the Chrome "
                 "window that opens alone. You can use other screens meanwhile."
@@ -856,7 +860,7 @@ class MakeGameView:
                 ],
             ),
             ft.Text(
-                "The change is saved; Komaya uses it the next time your game is put together."
+                "Your choices are kept. Fix the problem above, then try again."
                 if job.what == "feel"
                 else f"Everything made so far is kept. Press {again} to carry on from here.",
                 size=12,

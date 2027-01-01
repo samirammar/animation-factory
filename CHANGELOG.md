@@ -7,6 +7,11 @@ This project follows semantic versioning once public releases begin.
 
 ### Added
 
+- **Sounds, voice and music by AI (ElevenLabs)**: on the Feeling screen, sounds
+  and music can be made by AI instead of by Komaya, and the hero gets short
+  voice sounds (jump, big fall, cheer). Uses `eleven_text_to_sound_v3` and
+  `music_v2_5`; results are kept in the game's AI audio folder. New
+  ElevenLabs key in Settings.
 - **Fine-tune the feeling**: a Feeling screen in the Fine-tune list sets the
   sounds' and music's volume, the kind and speed of music, and dust, shake
   (with its strength) and flickering torches one by one. Each sound can be

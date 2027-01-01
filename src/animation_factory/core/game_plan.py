@@ -146,6 +146,7 @@ class LevelSpec(BaseModel):
 
 
 MusicStyle = Literal["place", "ancient", "dark", "bright", "calm"]
+AudioSource = Literal["komaya", "ai"]
 
 
 class FeelSpec(BaseModel):
@@ -166,6 +167,10 @@ class FeelSpec(BaseModel):
     shake: bool = True
     shake_strength: int = Field(default=50, ge=0, le=100)
     flames: bool = True
+    # Made by AI (ElevenLabs) instead of by Komaya; kept in the game's "AI audio" folder.
+    sound_source: AudioSource = "komaya"
+    music_source: AudioSource = "komaya"
+    voice: bool = False  # the hero's voice sounds; only AI makes these
 
 
 class GameSpec(BaseModel):
@@ -313,6 +318,7 @@ LEVEL_EXAMPLES = (
 )
 
 __all__ = [
+    "AudioSource",
     "DEFAULT_STYLE",
     "EXAMPLES",
     "FeelSpec",

@@ -53,6 +53,23 @@ the card) goes further:
 - **Effects**: dust, shake and flickering torches each on their own, and how
   strong the shake is.
 
+### Sounds, voice and music by AI
+
+Sounds and music can be **Made by** Komaya (free, on this computer) or by
+**AI (ElevenLabs)**. The AI also gives the hero a **Voice**: a small grunt on
+some jumps, an "oof" after a big fall and a cheer at the goal, with no
+talking, the way platform games usually do it.
+
+- Models: `eleven_text_to_sound_v3` for sounds and the voice, `music_v2_5`
+  for music (always instrumental). Both were checked against ElevenLabs'
+  model list in January 2027; older ones are being retired.
+- The key goes in Settings, **API keys**, **ElevenLabs** (or the
+  `ELEVENLABS_API_KEY` environment variable).
+- **Make with AI** asks once and keeps the result in the game's **AI audio**
+  folder, so putting the game together again costs nothing. **Make again with
+  AI** asks for new ones.
+- If the AI's version is missing, Komaya's own sounds are used.
+
 Changes wait until **Update my game**, so several can go in at once.
 **Undo changes** drops them. The numbers end up in `scripts/feel.gd`.
 

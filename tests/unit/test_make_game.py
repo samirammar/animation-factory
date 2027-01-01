@@ -544,11 +544,131 @@ def test_listen_plays_each_sound_at_its_game_volume() -> None:
         with wave.open(io.BytesIO(data)) as clip:
             return float(np.abs(np.frombuffer(clip.readframes(clip.getnframes()), "<i2")).max())
 
-    for what in game_service.LISTEN:
+    for what in ("step", "jump", "land", "music"):
         assert loudness(game_service.listen(game, what)) > 0
+    with pytest.raises(ValueError, match="not made yet"):
+        game_service.listen(game, "voice_win")  # only the AI makes voices
     loud = game.model_copy(deep=True)
     loud.feel = loud.feel.model_copy(update={"sound_volume": 100})
     assert loudness(game_service.listen(loud, "jump")) > loudness(game_service.listen(game, "jump"))
     assert len(sound.tune("calm", 1, speed=1.3)) < len(sound.tune("calm", 1))
     with pytest.raises(ValueError):
         game_service.listen(game, "roar")
+
+
+# ----------------------------------------------------------------- AI audio
+
+
+class _FakeAudio:
+    """Stands in for the ElevenLabs client: a tone per request, and a record of what was asked."""
+
+    def __init__(self) -> None:
+        import types
+
+        self.asked: list[dict] = []
+        self.text_to_sound_effects = types.SimpleNamespace(convert=self._sound)
+        self.music = types.SimpleNamespace(compose=self._music)
+
+    def _tone(self, seconds: float) -> list[bytes]:
+        import numpy as np
+
+        from animation_factory.processing import sound
+
+        t = np.arange(int(seconds * sound.RATE)) / sound.RATE
+        return [(np.sin(2 * np.pi * 330 * t) * 12000).astype("<i2").tobytes()]
+
+    def _sound(self, **kwargs):
+        self.asked.append(kwargs)
+        return iter(self._tone(kwargs["duration_seconds"]))
+
+    def _music(self, **kwargs):
+        self.asked.append(kwargs)
+        return iter(self._tone(kwargs["music_length_ms"] / 1000))
+
+
+def test_ai_makes_sounds_voice_and_music(monkeypatch, manager, project) -> None:
+    from animation_factory.core import audio_generation
+
+    _fake_frames(monkeypatch, {"Idle": [_pose(110)] * 4})
+    game = _game()
+    game_service.save_game(project, game)
+    _make_maps(project, game)
+    fake = _FakeAudio()
+    monkeypatch.setattr(audio_generation, "make_client", lambda env=None: fake)
+    lines: list[str] = []
+    result = game_service.make_ai_audio(
+        manager, project, {"parts": ["sounds", "voice", "music"], "changes": {"sound_volume": 60}}, log=lines.append
+    )
+    assert result is not None
+    saved = game_service.load_game(project).feel
+    assert saved.sound_source == "ai" and saved.music_source == "ai" and saved.voice and saved.sound_volume == 60
+    assert game_service.ai_made(project, game_service.load_game(project)) == {"sounds", "voice", "music"}
+    sounds = result.folder / "sounds"
+    ai = game_service.ai_audio_folder(project, game.title)
+    for name in ("step_1", "step_2", "jump", "land", "voice_jump", "voice_land", "voice_win", "music"):
+        assert (sounds / f"{name}.wav").read_bytes() == (ai / f"{name}.wav").read_bytes()
+    assert "const VOICE := true" in (result.folder / "scripts" / "feel.gd").read_text()
+    # The right models, raw audio at Komaya's rate, instrumental music, words about this game.
+    effects = [a for a in fake.asked if "text" in a]
+    music = [a for a in fake.asked if "prompt" in a]
+    assert len(effects) == 7 and len(music) == 1
+    assert {a["model_id"] for a in effects} == {audio_generation.SOUND_MODEL} == {"eleven_text_to_sound_v3"}
+    assert music[0]["model_id"] == "music_v2_5" and music[0]["force_instrumental"] is True
+    assert all(a["output_format"] == "pcm_22050" for a in fake.asked)
+    assert any(game.hero_name in a["text"] for a in effects)
+    assert "Feeling: asking the AI for footsteps…" in lines
+    # Listening plays the AI's version.
+    assert game_service.listen(game_service.load_game(project), "voice_win", ai)
+    # Rebuilding later reuses the kept files: no new requests.
+    asked = len(fake.asked)
+    game_service.update_feel(manager, project, {"music_volume": 40})
+    assert len(fake.asked) == asked
+
+
+def test_ai_sounds_not_made_yet_fall_back_to_komaya(monkeypatch, project) -> None:
+    _fake_frames(monkeypatch, {"Idle": [_pose(110)] * 4})
+    game = _game()
+    _make_maps(project, game)
+    game.feel = game.feel.model_copy(update={"sound_source": "ai", "music_source": "ai", "voice": True})
+    lines: list[str] = []
+    folder = game_service.write_game(project, project.characters[0], game, log=lines.append).folder
+    assert (folder / "sounds" / "jump.wav").is_file() and (folder / "sounds" / "music.wav").is_file()
+    assert not (folder / "sounds" / "voice_jump.wav").exists()
+    assert "const VOICE := false" in (folder / "scripts" / "feel.gd").read_text()
+    assert any("not made yet" in line for line in lines)
+
+
+def test_ai_audio_needs_a_key_and_explains_problems(monkeypatch) -> None:
+    from elevenlabs.core import ApiError
+
+    from animation_factory.core import audio_generation
+    from animation_factory.core.generation_service import GenerationError, GenerationSetupError
+
+    with pytest.raises(GenerationSetupError, match="ElevenLabs key"):
+        audio_generation.make_client({})
+    assert audio_generation.api_key({"ELEVENLABS_API_KEY": " k "}) == "k"
+
+    class Refusing(_FakeAudio):
+        def _sound(self, **kwargs):
+            raise ApiError(status_code=401, body={"detail": "bad key"})
+
+    with pytest.raises(GenerationSetupError, match="did not accept the key"):
+        audio_generation.make_sound(Refusing(), "a thud", 0.5)
+
+    class Empty(_FakeAudio):
+        def _sound(self, **kwargs):
+            return iter([b""])
+
+    with pytest.raises(GenerationError, match="no sound"):
+        audio_generation.make_sound(Empty(), "a thud", 0.5)
+
+
+def test_ai_prompts_describe_this_game() -> None:
+    game = _game()
+    prompts = game_service.ai_prompts(game)
+    place = game.levels[0].place.rstrip(".")
+    assert place in prompts["step_1"][0] and place in prompts["land"][0]
+    assert all(game.hero_name in prompts[name][0] for name in ("voice_jump", "voice_land", "voice_win"))
+    assert all(0.5 <= seconds <= 30 for _text, seconds in prompts.values())
+    music = game_service.ai_music_prompt(game)
+    assert "no vocals" in music and "beats per minute" in music

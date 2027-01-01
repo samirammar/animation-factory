@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import flet as ft
 
-from ...core import game_service
+from ...core import audio_generation, game_service
 from ...core.game_plan import GameSpec
 from ...ui.components.primitives import (
     compact_text_button,
@@ -44,7 +44,17 @@ STYLE_WORDS = {
     "bright": "Bright and happy",
     "calm": "Calm",
 }
-LISTEN_WORDS = {"step": "Footstep", "jump": "Jump", "land": "Landing", "music": "The tune"}
+LISTEN_WORDS = {
+    "step": "Footstep",
+    "jump": "Jump",
+    "land": "Landing",
+    "music": "The tune",
+    "voice_jump": "Jump",
+    "voice_land": "Big fall",
+    "voice_win": "Cheer",
+}
+SOURCE_WORDS = {"komaya": "Komaya (free)", "ai": "AI (ElevenLabs)"}
+AI_WORDS = {"sounds": "the sounds", "voice": "the voice", "music": "the music"}
 
 # Changes not yet put into the game, per game: {(project folder, title): {field: value}}.
 _PENDING: dict[tuple[str, str], dict] = {}
@@ -93,6 +103,10 @@ class FeelingView(MakeGameView):
         if self.game is None:
             return self._build_empty()
         game = self._draft()
+        project = self.app.current_project
+        assert project is not None
+        self._made = game_service.ai_made(project, self.game)
+        self._has_key = audio_generation.api_key() is not None
         header = page_header(
             "Feeling",
             f"Fine-tune how {self.game.title} sounds and feels. Listen first, then update your game.",
@@ -103,6 +117,7 @@ class FeelingView(MakeGameView):
             controls=[
                 self.error_text,
                 self._sounds_card(game),
+                self._voice_card(game),
                 self._music_card(game),
                 self._effects_card(game),
                 ft.Text(
@@ -196,11 +211,69 @@ class FeelingView(MakeGameView):
         stop = compact_text_button("Stop", icon=ft.Icons.STOP_ROUNDED, on_click=lambda _e: stop_sound(), color=COLORS.text_muted)
         return ft.Row(spacing=4, wrap=True, controls=[ft.Text("Listen", size=12, color=COLORS.text_muted, width=110), *buttons, stop])
 
+    def _source(self, key: str, needs: str) -> ft.Control:
+        """Who makes this part: Komaya or the AI."""
+        picker = styled_dropdown(
+            label="Made by",
+            value=getattr(self._draft().feel, key),
+            options=[ft.DropdownOption(key=k, text=words) for k, words in SOURCE_WORDS.items()],
+            on_select=lambda e: self._set_source(key, e.control.value or "komaya"),
+        )
+        picker.width = 300
+        self._needs.append((picker, needs))
+        return picker
+
+    def _ai_row(self, part: str, needs: str) -> ft.Control:
+        """Whether the AI has made this part, and the button that asks it."""
+        made = part in self._made
+        button = secondary_button(
+            "Make again with AI" if made else "Make with AI",
+            icon=ft.Icons.AUTO_AWESOME_OUTLINED,
+            on_click=partial(self._on_ai, part),
+        )
+        if not self._has_key:
+            button.disabled = True
+            note = ft.Row(
+                spacing=4,
+                tight=True,
+                controls=[
+                    ft.Text("Needs an ElevenLabs key.", size=12, color=COLORS.warning),
+                    compact_text_button("Add it in Settings", on_click=lambda _e: self.app.navigate("settings")),
+                ],
+            )
+        else:
+            self._needs.append((button, needs))
+            note = ft.Text(
+                "Made. Press the button for new ones; each time costs a little on your ElevenLabs plan."
+                if made
+                else "Not made yet. It takes a few seconds and costs a little on your ElevenLabs plan.",
+                size=12,
+                color=COLORS.text_dim,
+            )
+        return ft.Row(spacing=12, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER, controls=[button, note])
+
     def _sounds_card(self, game: GameSpec) -> ft.Control:
+        ai = game.feel.sound_source == "ai"
         return self._card(
             self._title("sounds", "Sounds", f"Footsteps, a jump and a landing for {game.hero_name}."),
+            self._source("sound_source", "sounds"),
+            *([self._ai_row("sounds", "sounds")] if ai else []),
             self._slider("sound_volume", "Volume", "Quiet", "Loud", start=0, end=100, needs="sounds"),
             self._listen_row("step", "jump", "land", needs="sounds"),
+            spacing=10,
+        )
+
+    def _voice_card(self, game: GameSpec) -> ft.Control:
+        return self._card(
+            self._title(
+                "voice",
+                "Voice",
+                f"Short sounds from {game.hero_name}: a small grunt on some jumps, an \"oof\" after a big fall, "
+                "and a cheer at the goal. No talking, so it never gets in the way. Made by AI.",
+            ),
+            self._ai_row("voice", "voice"),
+            self._listen_row("voice_jump", "voice_land", "voice_win", needs="voice_made"),
+            ft.Text("Uses the Sounds volume.", size=11, color=COLORS.text_dim),
             spacing=10,
         )
 
@@ -218,8 +291,13 @@ class FeelingView(MakeGameView):
         new_tune = compact_text_button("Make a new tune", icon=ft.Icons.SHUFFLE, on_click=self._on_new_tune)
         self._needs += [(style, "music"), (new_tune, "music")]
         mood = MOOD_WORDS.get(game_service.music_mood(game), "a calm sound")
+        ai = game.feel.music_source == "ai"
+        if ai:
+            new_tune.visible = False  # the AI makes a new one with its own button
         return self._card(
             self._title("music", "Music", f"A tune that plays all through the game, with {mood}."),
+            self._source("music_source", "music"),
+            *([self._ai_row("music", "music")] if ai else []),
             ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER, controls=[style, new_tune]),
             self._slider("music_speed", "Speed", "Slower", "Faster", start=70, end=130, needs="music"),
             self._slider("music_volume", "Volume", "Quiet", "Loud", start=0, end=100, needs="music"),
@@ -263,6 +341,8 @@ class FeelingView(MakeGameView):
             "music": feel.music,
             "effects": feel.effects,
             "shake": feel.effects and feel.shake,
+            "voice": feel.voice,
+            "voice_made": feel.voice and "voice" in getattr(self, "_made", set()),
         }
         for control, needs in self._needs:
             control.disabled = not on[needs] or self._busy()
@@ -292,6 +372,19 @@ class FeelingView(MakeGameView):
             _PENDING.pop(self._key, None)
             self.app.refresh()
 
+    def _set_source(self, key: str, value: str) -> None:
+        self._set(key, value)
+        self.app.refresh()  # show or hide the AI row
+
+    def _on_ai(self, part: str, _event: object = None) -> None:
+        project = self.app.current_project
+        if self._busy() or project is None or self.game is None:
+            return
+        request = {"parts": [part], "changes": dict(self._pending)}
+        _PENDING.pop(self._key, None)
+        stop_sound()
+        self._start(project, GameJob(self.game.hero_name, "feel"), game_service.make_ai_audio, request)
+
     def _on_new_tune(self, _event: object = None) -> None:
         self._set("tune", self._draft().feel.tune + 1)
 
@@ -300,8 +393,10 @@ class FeelingView(MakeGameView):
             return
         game = self._draft()
         folder = self.app.settings_store.data_dir / "listen"
+        project = self.app.current_project
+        ai_folder = game_service.ai_audio_folder(project, self.game.title) if project is not None else None
         try:
-            data = await asyncio.to_thread(game_service.listen, game, what)
+            data = await asyncio.to_thread(game_service.listen, game, what, ai_folder)
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"{what}.wav"
             path.write_bytes(data)
